@@ -1,0 +1,354 @@
+import json
+import os
+import re
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFont
+from PySide6.QtSvgWidgets import QSvgWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox,
+    QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
+    QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QVBoxLayout, QWidget, QColorDialog)
+from .core import table_source
+from .editor import char_index
+from .jobs import RenderQueue
+
+
+def spin(low, high, value):
+    box = QSpinBox()
+    box.setRange(low, high)
+    box.setValue(value)
+    return box
+
+
+def buttons(dialog, layout, label):
+    row = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    row.button(QDialogButtonBox.Ok).setText(label)
+    row.button(QDialogButtonBox.Cancel).setText("キャンセル")
+    row.accepted.connect(dialog.accept)
+    row.rejected.connect(dialog.reject)
+    layout.addWidget(row)
+
+
+class EquationDialog(QDialog):
+    patterns = {
+        "分数": (("分子", "分母"), "frac({}, {})"),
+        "平方根": (("被開平数",), "sqrt({})"),
+        "上付き": (("底", "指数"), "({})^({})"),
+        "下付き": (("文字", "添字"), "({})_({})"),
+        "総和": (("下限", "上限", "項"), "sum_({})^({}) {}"),
+        "積分": (("下限", "上限", "被積分関数"), "integral_({})^({}) {} dif x"),
+        "行列": (("第1行", "第2行"), "mat({}; {})"),
+    }
+
+    def __init__(self, original="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("数式エディター")
+        self.resize(540, 415)
+        layout = QVBoxLayout(self)
+        self.display = QCheckBox("独立した行に表示")
+        self.display.setChecked(not original or (original[1:2].isspace() and original[-2:-1].isspace()))
+        row = QHBoxLayout()
+        self.kind = QComboBox()
+        self.kind.addItems(self.patterns)
+        row.addWidget(QLabel("構造"))
+        row.addWidget(self.kind)
+        row.addStretch()
+        row.addWidget(self.display)
+        layout.addLayout(row)
+        self.replacing = False
+        self.draft = False
+        self.fields = QFormLayout()
+        layout.addLayout(self.fields)
+        self.inputs = []
+        self.kind.currentTextChanged.connect(self.rebuild)
+        self.rebuild()
+        self.apply_structure = QPushButton("構造を数式に追加")
+        self.apply_structure.clicked.connect(self.append_structure)
+        layout.addWidget(self.apply_structure)
+        symbols = QHBoxLayout()
+        for label, code in [("π", "pi"), ("α", "alpha"), ("θ", "theta"), ("∞", "infinity"), ("≤", "<="), ("→", "->")]:
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda checked=False, v=code: self.insert(v + " "))
+            symbols.addWidget(btn)
+        layout.addLayout(symbols)
+        layout.addWidget(QLabel("Typst 数式"))
+        self.source = QPlainTextEdit(original[1:-1].strip() if original else "")
+        self.load_structure(self.source.toPlainText())
+        self.source.setMaximumHeight(86)
+        layout.addWidget(self.source)
+        self.preview = QSvgWidget()
+        self.preview.renderer().setAspectRatioMode(Qt.KeepAspectRatio)
+        self.preview.setFixedHeight(74)
+        layout.addWidget(self.preview)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        buttons(self, layout, "文書に反映")
+        self.queue = RenderQueue(self)
+        self.queue.done.connect(self.rendered)
+        self.timer = QTimer(self, interval=250, singleShot=True)
+        self.timer.timeout.connect(self.render)
+        self.source.textChanged.connect(self.source_edited)
+        self.display.toggled.connect(self.timer.start)
+        self.timer.start()
+
+    def load_structure(self, source):
+        # Rehydrate ordinary Typst function calls without converting through LaTeX.
+        match = re.fullmatch(r"(frac|sqrt|mat)\((.*)\)", source, re.S)
+        if match:
+            kind = {"frac": "分数", "sqrt": "平方根", "mat": "行列"}[match[1]]
+            values = self.split_args(match[2], ";" if kind == "行列" else ",")
+        else:
+            values = self.split_args(source, "/")
+            kind = "分数"
+            if len(values) != 2:
+                for key, operator in (("上付き", "^"), ("下付き", "_")):
+                    values = self.split_args(source, operator)
+                    if len(values) == 2:
+                        kind = key
+                        break
+                else:
+                    return
+        if len(values) != len(self.patterns[kind][0]):
+            return
+        self.kind.setCurrentText(kind)
+        for field, value in zip(self.inputs, values):
+            field.setText(value.strip())
+        self.replacing = True
+        self.apply_structure.setText("数式の構造を更新")
+
+    @staticmethod
+    def split_args(value, separator):
+        parts, depth, start = [], 0, 0
+        quoted = escaped = False
+        for i, ch in enumerate(value):
+            if escaped:
+                escaped = False
+            elif ch == chr(92):
+                escaped = True
+            elif ch == '"':
+                quoted = not quoted
+            elif not quoted:
+                if ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth -= 1
+                elif depth == 0 and ch == separator:
+                    parts.append(value[start:i])
+                    start = i + 1
+        return [*parts, value[start:]]
+
+    def source_edited(self):
+        self.replacing = self.draft = False
+        self.apply_structure.setText("構造を数式に追加")
+        self.timer.start()
+
+    def field_edited(self):
+        self.draft = True
+        self.timer.start()
+
+    def rebuild(self):
+        while self.fields.rowCount():
+            self.fields.removeRow(0)
+        self.inputs = []
+        for i, label in enumerate(self.patterns[self.kind.currentText()][0]):
+            field = QLineEdit()
+            field.setPlaceholderText(("a", "b", "x")[i])
+            field.textEdited.connect(self.field_edited)
+            self.fields.addRow(label, field)
+            self.inputs.append(field)
+
+    def insert(self, value):
+        self.source.insertPlainText(value)
+        self.source.setFocus()
+
+    def structure(self):
+        fields = [w.text().strip() or w.placeholderText() for w in self.inputs]
+        return self.patterns[self.kind.currentText()][1].format(*fields)
+
+    def append_structure(self):
+        fragment = self.structure()
+        if self.replacing:
+            self.source.setPlainText(fragment)
+            self.replacing = True
+            self.apply_structure.setText("数式の構造を更新")
+        else:
+            self.insert(fragment)
+        self.draft = False
+
+    def value(self):
+        pad = " " if self.display.isChecked() else ""
+        body = self.source.toPlainText()
+        if self.draft:
+            if self.replacing:
+                body = self.structure()
+            else:
+                cur = self.source.textCursor()
+                body = body[:char_index(body, cur.selectionStart())] + self.structure() + body[char_index(body, cur.selectionEnd()):]
+        return "$" + pad + body.strip() + pad + "$"
+
+    def render(self):
+        self.queue.submit(None, None, '#set page(width:auto, height:auto, margin:5pt)\n#set text(size:18pt)\n' + self.value())
+
+    def rendered(self, seq, svg, error):
+        if svg:
+            self.preview.load(svg)
+            self.preview.renderer().setAspectRatioMode(Qt.KeepAspectRatio)
+        self.preview.setVisible(bool(svg))
+        self.note.setText(("プレビュー: " + error.splitlines()[0]) if error else "")
+
+    def accept(self):
+        if self.draft:
+            self.append_structure()
+        if self.source.toPlainText().strip():
+            super().accept()
+        else:
+            self.source.setFocus()
+
+    def done(self, result):
+        self.timer.stop()
+        self.queue.stop()
+        super().done(result)
+
+
+class TableDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("表を作成")
+        self.resize(560, 350)
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.rows, self.cols = spin(1, 100, 3), spin(1, 32, 3)
+        for text, field in [("行", self.rows), ("列", self.cols)]:
+            row.addWidget(QLabel(text))
+            row.addWidget(field)
+        self.header = QCheckBox("先頭行を見出しにする")
+        self.header.setChecked(True)
+        row.addWidget(self.header)
+        layout.addLayout(row)
+        self.cells = QTableWidget(3, 3)
+        self.cells.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.rows.valueChanged.connect(self.cells.setRowCount)
+        self.cols.valueChanged.connect(self.cells.setColumnCount)
+        layout.addWidget(self.cells)
+        buttons(self, layout, "表を挿入")
+
+    def value(self):
+        rows = [[self.cells.item(r, c).text() if self.cells.item(r, c) else ""
+                 for c in range(self.cols.value())] for r in range(self.rows.value())]
+        return table_source(rows, self.header.isChecked())
+
+
+DEFAULTS = dict(font="Consolas" if os.name == "nt" else "DejaVu Sans Mono",
+    size=13, tab=2, numbers=True, wrap=True, indent=True, completion=True,
+    live=True, delay=450, autosave=True, format=True, compile=True, width=88,
+    paper="生成り", hl=False, zoom="幅に合わせる")
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, prefs, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("環境設定")
+        self.resize(470, 360)
+        outer = QVBoxLayout(self)
+        tabs = QTabWidget()
+        outer.addWidget(tabs)
+        self.widgets = {}
+        groups = [
+            ("エディター", [("font", "フォント"), ("size", "文字サイズ (pt)"), ("tab", "タブ幅"),
+             ("numbers", "行番号"), ("wrap", "長い行の折り返し"), ("indent", "自動インデント"), ("completion", "入力時の補完"), ("paper", "紙面の色")]),
+            ("プレビュー", [("live", "入力時に自動更新"), ("delay", "更新までの待機 (ms)"), ("zoom", "初期倍率")]),
+            ("ファイル", [("autosave", "フォーカスを外したときに保存"), ("format", "保存時に Typstyle で整形"),
+             ("width", "整形の行幅"), ("compile", "保存時にコンパイル"), ("hl", "新規文書で typ-hl を既定にする")])]
+        for page, items in groups:
+            panel = QWidget()
+            form = QFormLayout(panel)
+            tabs.addTab(panel, page)
+            for key, label in items:
+                value = prefs[key]
+                if isinstance(value, bool):
+                    box = QCheckBox()
+                    box.setChecked(value)
+                elif key == "font":
+                    box = QFontComboBox()
+                    box.setCurrentFont(QFont(value))
+                elif key in ("paper", "zoom"):
+                    box = QComboBox()
+                    box.addItems(["生成り", "白", "薄緑"] if key == "paper" else ["幅に合わせる", "ページ全体", "100%"])
+                    box.setCurrentText(value)
+                else:
+                    limits = dict(size=(8, 32), tab=(1, 8), delay=(100, 3000), width=(30, 200))
+                    box = spin(*limits[key], value)
+                self.widgets[key] = box
+                form.addRow(label, box)
+        buttons(self, outer, "設定を保存")
+
+    def values(self):
+        result = {}
+        for k, w in self.widgets.items():
+            if isinstance(w, QCheckBox):
+                result[k] = w.isChecked()
+            elif isinstance(w, QSpinBox):
+                result[k] = w.value()
+            else:
+                result[k] = w.currentText()
+        return result
+
+
+class ThemeDialog(QDialog):
+    colors = {"background": "背景", "header-bg": "ヘッダー", "border": "枠線", "inline-bg": "インライン背景",
+              "diff-add": "追加行", "diff-remove": "削除行"}
+
+    def __init__(self, source, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("typ-hl の設定")
+        layout = QVBoxLayout(self)
+        self.source = QPlainTextEdit(source)
+        self.source.setMinimumWidth(460)
+        grid = QGridLayout()
+        for i, (key, label) in enumerate(self.colors.items()):
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda checked=False, key=key: self.pick_color(key))
+            grid.addWidget(btn, i // 3, i % 3)
+        layout.addLayout(grid)
+        form = QFormLayout()
+        self.family = QLineEdit()
+        fonts = re.search(r"(?m)^#let code-font = (.+)$", source)
+        if fonts:
+            self.family.setText(", ".join(re.findall(r'"([^"]+)"', fonts[1])))
+        self.family.setPlaceholderText("Noto Sans Mono CJK JP, DejaVu Sans Mono")
+        self.family.editingFinished.connect(self.set_fonts)
+        form.addRow("コードフォント", self.family)
+        size = QDoubleSpinBox()
+        size.setRange(0.2, 5)
+        size.setSingleStep(.1)
+        size.setSuffix(" em")
+        current = re.search(r"(?m)^#let code-size = ([.\d]+)em", source)
+        size.setValue(float(current[1]) if current else 1.2)
+        size.valueChanged.connect(lambda value: self.set_variable("code-size", f"{value:g}em"))
+        form.addRow("文字サイズ", size)
+        layout.addLayout(form)
+        layout.addWidget(QLabel("theme.typ"))
+        layout.addWidget(self.source)
+        buttons(self, layout, "テーマを保存")
+
+    def set_variable(self, key, expression):
+        text = self.source.toPlainText()
+        text, count = re.subn(rf"(?m)^#let {key} = .+$", lambda _: f"#let {key} = {expression}", text, count=1)
+        if count:
+            self.source.setPlainText(text)
+
+    def set_fonts(self):
+        families = [json.dumps(x.strip(), ensure_ascii=False) for x in self.family.text().split(",") if x.strip()]
+        if families and self.family.isModified():
+            self.set_variable("code-font", "(" + ", ".join(families) + ",)")
+            self.family.setModified(False)
+
+    def pick_color(self, key):
+        color = QColorDialog.getColor(parent=self)
+        if not color.isValid():
+            return
+        text = self.source.toPlainText()
+        pattern = rf"(?m)^(\s*{re.escape(key)}:\s*)[^,\n]+"
+        text, count = re.subn(pattern, lambda m: m[1] + f'rgb("{color.name()}")', text, count=1)
+        if count:
+            self.source.setPlainText(text)

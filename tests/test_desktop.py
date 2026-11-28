@@ -1,0 +1,154 @@
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt, QSettings, QTimer
+from PySide6.QtGui import QImage, QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QTableWidgetItem
+from sumi.dialogs import EquationDialog, TableDialog
+from sumi.editor import units
+from sumi.window import Window
+
+
+class DesktopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.config = tempfile.TemporaryDirectory()
+        QSettings.setDefaultFormat(QSettings.IniFormat)
+        QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, cls.config.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.config.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "main.typ"
+        self.path.write_text("= Sample\n\nBody\n", encoding="utf-8")
+        self.window = Window(self.path)
+        self.window.show()
+        self.editor = self.window.editor
+        self.wait(lambda: self.window.pdf.pageCount() == 1)
+
+    def tearDown(self):
+        self.window.editor.document().setModified(False)
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        self.tmp.cleanup()
+
+    def wait(self, predicate):
+        deadline = time.monotonic() + 15
+        while not predicate() and time.monotonic() < deadline:
+            self.app.processEvents()
+            QTest.qWait(15)
+        self.assertTrue(predicate(), self.window.error.toPlainText())
+
+    def test_live_compile_error_recovery_and_clipboard(self):
+        self.window.prefs["delay"] = 100
+        self.editor.moveCursor(QTextCursor.End)
+        self.editor.insertPlainText("#not-defined-here()")
+        self.wait(lambda: not self.window.error.isHidden())
+        self.assertIn("unknown variable", self.window.error.toPlainText())
+        self.assertNotIn("#not-defined", self.path.read_text())
+        self.editor.undo()
+        self.wait(self.window.error.isHidden)
+        image = QImage(12, 12, QImage.Format_RGB32)
+        image.fill(Qt.darkGreen)
+        self.app.clipboard().setImage(image)
+        QTest.keyClick(self.editor, Qt.Key_V, Qt.ControlModifier)
+        self.assertIn('#image("assets/image-', self.editor.toPlainText())
+        self.assertEqual(len(list(self.path.parent.glob("assets/*.png"))), 1)
+        self.window.blur_save()
+        self.assertEqual(self.editor.toPlainText(), self.path.read_text(encoding="utf-8"))
+        self.wait(lambda: self.window.info.text().endswith("完了"))
+
+    def test_gui_math_replaces_selection_after_unicode_and_commits_field_edits(self):
+        self.editor.setPlainText("🌿 start $frac(a, b)$ end")
+        cursor = self.editor.textCursor()
+        cursor.setPosition(units("🌿 start $fr"))
+        self.editor.setTextCursor(cursor)
+        def change():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, EquationDialog):
+                dialog.inputs[1].selectAll()
+                QTest.keyClicks(dialog.inputs[1], "sqrt(c)")
+                dialog.accept()
+        QTimer.singleShot(45, change)
+        self.window.math(edit=True)
+        self.assertIn("$frac(a, sqrt(c))$ end", self.editor.toPlainText())
+
+    def test_table_insert_and_current_snapshot_pdf_export(self):
+        self.editor.moveCursor(QTextCursor.End)
+        def cells():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, TableDialog):
+                dialog.cells.setItem(0, 0, QTableWidgetItem("列名"))
+                dialog.accept()
+        QTimer.singleShot(40, cells)
+        self.window.table()
+        self.assertIn("列名", self.editor.toPlainText())
+        self.editor.insertPlainText("\n#pagebreak()\nPage two")
+        target = self.path.with_suffix(".pdf")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "PDF")):
+            self.window.export_pdf()
+        self.wait(target.exists)
+        from PySide6.QtPdf import QPdfDocument
+        pdf = QPdfDocument()
+        pdf.load(str(target))
+        self.assertEqual(pdf.pageCount(), 2)
+        pdf.close()
+
+    def test_external_edit_is_preserved_on_automatic_save(self):
+        self.path.write_text("External", encoding="utf-8")
+        self.editor.insertPlainText("local")
+        self.assertFalse(self.window.save(automatic=True))
+        self.assertEqual(self.path.read_text(), "External")
+        self.assertTrue(self.editor.document().isModified())
+
+    def test_new_file_with_highlighter_and_gui_theme_edit(self):
+        from PySide6.QtWidgets import QCheckBox, QLineEdit
+        from sumi.dialogs import ThemeDialog
+        target = self.path.parent / "new.typ"
+        def choose():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, QFileDialog):
+                box = next(b for b in dialog.findChildren(QCheckBox) if b.text() == "typ-hl を導入する")
+                box.setChecked(True)
+                dialog.findChild(QLineEdit, "fileNameEdit").setText(target.name)
+                dialog.accept()
+        QTimer.singleShot(60, choose)
+        self.window.new_file()
+        self.assertEqual(self.window.path, target)
+        self.assertIn("#show: hl-init", target.read_text(encoding="utf-8"))
+        def edit_theme():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, ThemeDialog):
+                dialog.family.selectAll()
+                QTest.keyClicks(dialog.family, "DejaVu Sans Mono")
+                dialog.family.editingFinished.emit()
+                dialog.accept()
+        QTimer.singleShot(45, edit_theme)
+        self.window.hl_theme()
+        theme = (self.path.parent / "typ-hl/theme.typ").read_text(encoding="utf-8")
+        self.assertIn('#let code-font = ("DejaVu Sans Mono",)', theme)
+        self.wait(lambda: self.window.pdf.pageCount() == 1)
+
+    def test_completion_and_focus_loss_save(self):
+        self.editor.moveCursor(QTextCursor.End)
+        self.editor.setFocus()
+        QTest.keyClicks(self.editor, "#ima")
+        self.assertEqual(self.editor.completer.currentCompletion(), "#image")
+        self.editor.finish_completion(self.editor.completer.currentCompletion())
+        self.editor.completer.popup().hide()
+        self.editor.insertPlainText('("missing.png")')
+        self.assertIn("#image", self.editor.toPlainText())
+        self.window.tree.setFocus()
+        self.wait(lambda: "#image" in self.path.read_text(encoding="utf-8"))

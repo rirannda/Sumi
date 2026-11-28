@@ -1,0 +1,55 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import typst
+
+from sumi.compiler import compile_snapshot
+from sumi.core import Formatter, install_highlighter, math_span, new_source, table_source
+
+
+class DocumentTests(unittest.TestCase):
+    def test_highlighter_project_is_portable_and_preserves_existing_theme(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            install_highlighter(root)
+            theme = root / "typ-hl/theme.typ"
+            custom = theme.read_bytes() + b"\n// custom\n"
+            theme.write_bytes(custom)
+            install_highlighter(root)
+            self.assertEqual(theme.read_bytes(), custom)
+            nested = root / "chapters"
+            nested.mkdir()
+            file = nested / "notes.typ"
+            file.write_text(new_source(True) + '\n```diff_py :main.py\n+ x = 1\n```\n', encoding="utf-8")
+            self.assertTrue(typst.compile(file, root=root).startswith(b"%PDF"))
+
+    def test_preview_uses_unsaved_nested_file_and_resolves_both_import_forms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sub = root / "sub"
+            sub.mkdir()
+            for target in [root / "global.typ", sub / "local.typ"]:
+                target.write_text("Text")
+            file = sub / "chapter.typ"
+            file.write_text("Original")
+            result = compile_snapshot(root, file, '#include "/global.typ"\n#include "local.typ"', typst.Fonts())
+            self.assertTrue(result.startswith(b"%PDF"))
+            self.assertEqual(file.read_text(), "Original")
+            self.assertFalse(list(sub.glob(".sumi-*")))
+
+    def test_table_cells_remain_literal_and_formatting_is_idempotent(self):
+        source = table_source([["名前", "式"], ['] #"xx"', "$a\\b$\n次の行"]], True)
+        formatter = Formatter()
+        formatted = formatter.format(source, 60)
+        self.assertEqual(formatted, formatter.format(formatted, 60))
+        self.assertTrue(typst.compile(formatted.encode()).startswith(b"%PDF"))
+
+    def test_math_selection_ignores_raw_comments_and_escapes(self):
+        source = '🌿 `$raw$` // $comment$\n\\$5 /* $x$ */  $ frac(a, sqrt(b)) $ end'
+        for interior in ("raw", "comment", "x$"):
+            pos = source.index(interior)
+            self.assertIsNone(math_span(source, pos, pos))
+        i = source.index("sqrt")
+        a, b = math_span(source, i, i + 2)
+        self.assertEqual(source[a:b], "$ frac(a, sqrt(b)) $")
