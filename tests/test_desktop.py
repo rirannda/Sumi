@@ -126,7 +126,7 @@ class DesktopTests(unittest.TestCase):
                 dialog.accept()
         QTimer.singleShot(60, choose)
         self.window.new_file()
-        self.assertEqual(self.window.path, target)
+        self.assertTrue(target.samefile(self.window.path), (target, self.window.path))
         self.assertIn("#show: hl-init", target.read_text(encoding="utf-8"))
         def edit_theme():
             dialog = self.app.activeModalWidget()
