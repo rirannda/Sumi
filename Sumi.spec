@@ -8,6 +8,10 @@ wasmtime_dir = Path(get_package_paths("wasmtime")[1])
 runtime = [(str(lib), str(Path("wasmtime") / lib.parent.name))
            for lib in wasmtime_dir.glob("*/*wasmtime.*") if lib.is_file()]
 assert len(runtime) == 1, "Wasmtime native library missing"
+qt_dir = Path(get_package_paths("PySide6")[1]) / "Qt"
+input_plugin = qt_dir / "plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so"
+if input_plugin.is_file():
+    runtime.append((str(input_plugin), "PySide6/Qt/plugins/platforminputcontexts"))
 a = Analysis(["sumi/__main__.py"], pathex=["."], binaries=runtime,
              datas=collect_data_files("sumi"), hiddenimports=[],
              excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"])
