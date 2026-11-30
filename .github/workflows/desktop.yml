@@ -15,22 +15,22 @@ jobs:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 fonts-noto-cjk extra-cmake-modules ninja-build libxkbcommon-dev libxcb1-dev libx11-dev libgl-dev libvulkan-dev
-      - run: python -m pip install . pyinstaller==6.22.3
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 fonts-noto-cjk extra-cmake-modules ninja-build libxkbcommon-dev libxcb1-dev libx11-dev libgl-dev libvulkan-dev fcitx5 fcitx5-mozc xvfb xdotool dbus-x11
       - if: runner.os == 'Linux'
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.10.3'
-          archives: qtbase
+          archives: qtbase icu
           dir: ${{ runner.temp }}/sumi-sdk
           set-env: false
           cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install . pyinstaller==6.22.3
       - if: runner.os == 'Linux'
         run: bash scripts/build-fcitx.sh "$RUNNER_TEMP/sumi-sdk/Qt/6.10.3/gcc_64"
       - run: python -m unittest discover -s tests -v
@@ -38,6 +38,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           test -f dist/Sumi/_internal/PySide6/Qt/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so
+          xvfb-run -a dbus-run-session -- bash scripts/test-fcitx.sh
           tar -czf Sumi-Linux-x64.tar.gz -C dist Sumi
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path dist/Sumi -DestinationPath Sumi-Windows-x64.zip
