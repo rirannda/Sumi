@@ -21,12 +21,24 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 fonts-noto-cjk
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 fonts-noto-cjk extra-cmake-modules ninja-build libxkbcommon-dev libxcb1-dev libx11-dev libgl-dev libvulkan-dev
       - run: python -m pip install . pyinstaller==6.22.3
+      - if: runner.os == 'Linux'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.3'
+          archives: qtbase
+          dir: ${{ runner.temp }}/sumi-sdk
+          set-env: false
+          cache: true
+      - if: runner.os == 'Linux'
+        run: bash scripts/build-fcitx.sh "$RUNNER_TEMP/sumi-sdk/Qt/6.10.3/gcc_64"
       - run: python -m unittest discover -s tests -v
       - run: python -m PyInstaller --noconfirm Sumi.spec
       - if: runner.os == 'Linux'
-        run: tar -czf Sumi-Linux-x64.tar.gz -C dist Sumi
+        run: |
+          test -f dist/Sumi/_internal/PySide6/Qt/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so
+          tar -czf Sumi-Linux-x64.tar.gz -C dist Sumi
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path dist/Sumi -DestinationPath Sumi-Windows-x64.zip
       - uses: actions/upload-artifact@v4

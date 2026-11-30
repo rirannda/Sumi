@@ -1,3 +1,4 @@
+import os
 import multiprocessing
 import sys
 
@@ -10,6 +11,9 @@ def main():
     from .style import STYLE
     from .window import Window
 
+    if (sys.platform.startswith("linux") and not os.environ.get("WAYLAND_DISPLAY")
+            and "fcitx" in os.environ.get("XMODIFIERS", "").lower()):
+        os.environ.setdefault("QT_IM_MODULE", "fcitx")
     app = QApplication(sys.argv)
     app.setOrganizationName("Sumi")
     app.setApplicationName("Sumi")
