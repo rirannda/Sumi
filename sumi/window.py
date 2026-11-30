@@ -18,11 +18,12 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog,
     QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPlainTextEdit, QPushButton,
     QSplitter, QToolButton, QTreeView, QVBoxLayout, QWidget)
 
-from .core import ASSETS, Formatter, atomic_write, install_highlighter, new_source
+from .core import ASSETS, Formatter, atomic_write, install_highlighter, math_span, new_source
 from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, ThemeDialog
 from .editor import Editor
 from .jobs import RenderQueue
 from .project import project_preferences
+from .tables import table_span
 
 
 def icon(name):
@@ -216,6 +217,7 @@ class Window(QMainWindow):
         self.editor.cursorPositionChanged.connect(self.cursor_update)
         self.editor.imagePasted.connect(self.paste_image)
         self.editor.editMath.connect(lambda: self.math(edit=True))
+        self.editor.editTable.connect(lambda: self.table(edit=True))
         self.editor.lostFocus.connect(self.blur_save)
         self.preview_pane, prev = pane("preview")
         self.split.addWidget(self.preview_pane)
@@ -673,7 +675,7 @@ class Window(QMainWindow):
     def math(self, edit=False):
         if not self.path:
             return
-        cur = self.editor.equation_cursor() if edit else self.editor.textCursor()
+        cur = self.editor.expression_cursor(math_span) if edit else self.editor.textCursor()
         if cur is None:
             return
         original = cur.selectedText().replace("\u2029", "\n") if edit else ""
@@ -685,14 +687,22 @@ class Window(QMainWindow):
                 self.editor.setFocus()
             dialog.deleteLater()
 
-    def table(self):
-        if self.path:
-            with self.edit_transaction():
-                dialog = TableDialog(self)
-                if dialog.exec():
-                    self.editor.insertPlainText(dialog.value())
-                    self.editor.setFocus()
-                dialog.deleteLater()
+    def table(self, edit=False):
+        if not self.path:
+            return
+        cur = self.editor.expression_cursor(table_span) if edit else self.editor.textCursor()
+        if cur is None:
+            return
+        original = cur.selectedText().replace("\u2029", "\n") if edit else None
+        with self.edit_transaction():
+            dialog = TableDialog(self, original)
+            if dialog.exec():
+                value = dialog.value()
+                if value != original:
+                    cur.insertText(value)
+                    self.editor.setTextCursor(cur)
+                self.editor.setFocus()
+            dialog.deleteLater()
 
     def image_path(self, path):
         relative = os.path.relpath(path, self.path.parent).replace(os.sep, "/")

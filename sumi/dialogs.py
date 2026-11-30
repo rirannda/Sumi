@@ -6,8 +6,9 @@ from PySide6.QtGui import QFont, QTextCursor, QIcon
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox,
     QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QVBoxLayout, QWidget, QColorDialog, QScrollArea)
+    QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QColorDialog, QScrollArea)
 from .core import ASSETS, table_source
+from .tables import table_grid
 from .project import RANGES, CHOICES
 from .math_palette import CATEGORIES, fill_operands, matrix
 from .editor import char_index, units
@@ -287,31 +288,71 @@ class EquationDialog(QDialog):
 
 
 class TableDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, original=None):
         super().__init__(parent)
-        self.setWindowTitle("表を作成")
+        self.original = original
+        self.options = []
+        self.source = None
+        self.setWindowTitle("表を編集" if original is not None else "表を作成")
         self.resize(560, 350)
         layout = QVBoxLayout(self)
+        if original is None:
+            values, header = [[("", False)] * 3 for _ in range(3)], True
+        else:
+            grid = table_grid(original)
+            if grid is None:
+                layout.addWidget(QLabel("この表は Typst ソースで編集できます。"))
+                self.source = QPlainTextEdit(original)
+                layout.addWidget(self.source)
+                buttons(self, layout, "表を更新")
+                return
+            values, header, self.options = grid
         row = QHBoxLayout()
-        self.rows, self.cols = spin(1, 100, 3), spin(1, 32, 3)
+        self.rows, self.cols = spin(1, 100, len(values)), spin(1, 32, len(values[0]))
         for text, field in [("行", self.rows), ("列", self.cols)]:
             row.addWidget(QLabel(text))
             row.addWidget(field)
         self.header = QCheckBox("先頭行を見出しにする")
-        self.header.setChecked(True)
+        self.header.setChecked(header)
         row.addWidget(self.header)
         layout.addLayout(row)
-        self.cells = QTableWidget(3, 3)
+        self.cells = QTableWidget(self.rows.value(), self.cols.value())
+        for r, cells in enumerate(values):
+            for c, (content, markup) in enumerate(cells):
+                item = QTableWidgetItem(content)
+                if markup:
+                    item.setData(Qt.UserRole, True)
+                    item.setToolTip("Typst のセル内容を編集")
+                self.cells.setItem(r, c, item)
         self.cells.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.rows.valueChanged.connect(self.cells.setRowCount)
         self.cols.valueChanged.connect(self.cells.setColumnCount)
         layout.addWidget(self.cells)
-        buttons(self, layout, "表を挿入")
+        self.initial_grid = self.grid_source()
+        buttons(self, layout, "表を更新" if original is not None else "表を挿入")
+
+    def grid_source(self):
+        rows, markup_cells = [], set()
+        for r in range(self.rows.value()):
+            row = []
+            for c in range(self.cols.value()):
+                item = self.cells.item(r, c)
+                row.append(item.text() if item else "")
+                if item and item.data(Qt.UserRole):
+                    markup_cells.add((r, c))
+            rows.append(row)
+        return table_source(rows, self.header.isChecked(), markup_cells=markup_cells, options=self.options)
 
     def value(self):
-        rows = [[self.cells.item(r, c).text() if self.cells.item(r, c) else ""
-                 for c in range(self.cols.value())] for r in range(self.rows.value())]
-        return table_source(rows, self.header.isChecked())
+        if self.source is not None:
+            return self.source.toPlainText()
+        result = self.grid_source()
+        if self.original is not None:
+            if result == self.initial_grid:
+                return self.original
+            if not self.original.startswith("#"):
+                return result.removeprefix("#")
+        return result
 
 
 DEFAULTS = dict(font="Consolas" if os.name == "nt" else "DejaVu Sans Mono",

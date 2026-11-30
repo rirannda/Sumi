@@ -45,6 +45,36 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(formatted, formatter.format(formatted, 60))
         self.assertTrue(typst.compile(formatted.encode()).startswith(b"%PDF"))
 
+    def test_table_selection_uses_typst_syntax_and_the_innermost_table(self):
+        from sumi.tables import table_span
+        inner = "#table([内側])"
+        outer = f"#table(columns: 2, [a], [{inner}])"
+        fake = r'前🌿 `#table([raw])` /* #table([comment]) */ #let t = "#table([str])"'
+        doc = fake + "\n" + outer + " 後"
+        for word in ("raw", "comment", "str"):
+            pos = doc.index(word)
+            self.assertIsNone(table_span(doc, pos, pos + len(word)))
+        pos = doc.index("内側")
+        a, b = table_span(doc, pos, pos + 1)
+        self.assertEqual(doc[a:b], inner)
+        a, b = table_span(doc, doc.index(outer) - 1, doc.index(" 後") + 1)
+        self.assertEqual(doc[a:b], outer)
+        self.assertIsNone(table_span(doc, 0, len(doc)))
+
+    def test_table_grid_reads_formatted_literals_and_handwritten_cells(self):
+        from sumi.tables import table_grid
+        cells = [['括弧 ]")', '🌿'], ['', 'a\nb\\c']]
+        formatted = Formatter().format(table_source(cells, True), 40)
+        grid, header, _ = table_grid(formatted.strip())
+        self.assertTrue(header)
+        self.assertEqual(grid, [[(s, False) for s in row] for row in cells])
+        self.assertEqual(table_grid('#table(columns: 2, fill: luma(90%), [*太字*], [$x$])'),
+                         ([[('*太字*', True), ('$x$', True)]], False, ['fill: luma(90%)']))
+        for source in ('#table(columns: (auto, 1fr), [x], [y])',
+                       '#table(columns: 2, table.cell(colspan: 2)[x])',
+                       '#table(// comment\n[x])'):
+            self.assertIsNone(table_grid(source))
+
     def test_math_selection_ignores_raw_comments_and_escapes(self):
         source = '🌿 `$raw$` // $comment$\n\\$5 /* $x$ */  $ frac(a, sqrt(b)) $ end'
         for interior in ("raw", "comment", "x$"):

@@ -7,6 +7,7 @@ from pygments.lexers.typst import TypstLexer
 from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, String
 
 from .core import math_span
+from .tables import table_span
 from .project import completion_names
 
 
@@ -102,6 +103,7 @@ class Gutter(QWidget):
 class Editor(QPlainTextEdit):
     imagePasted = Signal(object)
     editMath = Signal()
+    editTable = Signal()
     lostFocus = Signal()
 
     def __init__(self):
@@ -232,10 +234,10 @@ class Editor(QPlainTextEdit):
         else:
             super().insertFromMimeData(mime)
 
-    def equation_cursor(self):
+    def expression_cursor(self, locate):
         text = self.toPlainText()
         cursor = self.textCursor()
-        span = math_span(text, char_index(text, cursor.selectionStart()), char_index(text, cursor.selectionEnd()))
+        span = locate(text, char_index(text, cursor.selectionStart()), char_index(text, cursor.selectionEnd()))
         if span:
             cursor.setPosition(units(text[:span[0]]))
             cursor.setPosition(units(text[:span[1]]), QTextCursor.KeepAnchor)
@@ -247,10 +249,14 @@ class Editor(QPlainTextEdit):
         if not cursor.hasSelection() or not cursor.selectionStart() <= hit.position() <= cursor.selectionEnd():
             self.setTextCursor(hit)
         menu = self.createStandardContextMenu()
-        if self.equation_cursor():
+        if self.expression_cursor(math_span):
             menu.addSeparator()
             action = menu.addAction("数式を GUI で編集…")
             action.triggered.connect(self.editMath.emit)
+        if self.expression_cursor(table_span):
+            menu.addSeparator()
+            action = menu.addAction("表を GUI で編集…")
+            action.triggered.connect(self.editTable.emit)
         menu.exec(event.globalPos())
         menu.deleteLater()
 

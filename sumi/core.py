@@ -49,12 +49,14 @@ def new_source(use_hl: bool, template: str | None = None) -> str:
     return header + '#set text(lang: "ja", font: ("Libertinus Serif", "Noto Serif CJK JP", "Yu Mincho", "MS Mincho"))\n\n= 新しい文書\n\n'
 
 
-def table_source(cells: list[list[str]], header: bool) -> str:
-    def row(values):
-        return ", ".join("[" + "#text(" + json.dumps(v, ensure_ascii=False) + ")]" for v in values)
+def table_source(cells: list[list[str]], header: bool, *, markup_cells=(), options=()) -> str:
     lines = [f"#table(\n  columns: {len(cells[0])},"]
+    lines.extend(f"  {option}," for option in options)
     for i, values in enumerate(cells):
-        body = row(values)
+        body = ", ".join(
+            "[" + (value if (i, j) in markup_cells else f"#text({json.dumps(value, ensure_ascii=False)})") + "]"
+            for j, value in enumerate(values)
+        )
         lines.append("  " + (f"table.header({body})" if header and i == 0 else body) + ",")
     return "\n".join(lines) + "\n)"
 

@@ -106,6 +106,77 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(pdf.pageCount(), 2)
         pdf.close()
 
+    def test_right_click_reopens_table_and_replaces_only_its_call(self):
+        from PySide6.QtGui import QContextMenuEvent
+        from PySide6.QtWidgets import QMenu
+        from sumi.core import table_source
+
+        self.window.prefs["autosave"] = False
+        original = table_source([["名前", "値"], ["🌿", 'x"]']], True)
+        prefix = "前🌿 #table([別の表])\n"
+        suffix = " 後"
+        self.editor.setPlainText(prefix + original + suffix)
+        cur = self.editor.textCursor()
+        cur.setPosition(units(prefix))
+        cur.setPosition(units(prefix + original), QTextCursor.KeepAnchor)
+        self.editor.setTextCursor(cur)
+        hit = self.editor.cursorRect(cur).center()
+        event = QContextMenuEvent(QContextMenuEvent.Mouse, hit, self.editor.viewport().mapToGlobal(hit))
+
+        observed = []
+        def edit():
+            dialog = self.app.activeModalWidget()
+            observed.append((dialog.rows.value(), dialog.cols.value(), dialog.header.isChecked(),
+                             dialog.cells.item(1, 1).text()))
+            dialog.rows.setValue(3)
+            dialog.header.setChecked(False)
+            dialog.cells.item(0, 1).setText("新しい値")
+            dialog.cells.setItem(2, 0, QTableWidgetItem("追加"))
+            dialog.accept()
+
+        def choose():
+            menu = self.app.activePopupWidget()
+            if isinstance(menu, QMenu):
+                action = next((a for a in menu.actions() if a.text() == "表を GUI で編集…"), None)
+                if action is None:
+                    menu.close()
+                    return
+                QTimer.singleShot(0, edit)
+                QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+
+        QTimer.singleShot(40, choose)
+        self.app.sendEvent(self.editor.viewport(), event)
+        self.assertEqual(observed, [(2, 2, True, 'x"]')])
+        expected = table_source([["名前", "新しい値"], ["🌿", 'x"]'], ["追加", ""]], False)
+        self.assertEqual(self.editor.toPlainText(), prefix + expected + suffix)
+        self.editor.undo()
+        self.assertEqual(self.editor.toPlainText(), prefix + original + suffix)
+
+    def test_handwritten_table_keeps_formatting_and_markup(self):
+        original = '#table(columns: 2, fill: luma(90%), [*見出し*], [$x$])'
+        dialog = TableDialog(self.window, original)
+        self.assertEqual(dialog.value(), original)
+        dialog.cells.item(0, 1).setText("$y + 1$")
+        updated = dialog.value()
+        self.assertIn("fill: luma(90%)", updated)
+        self.assertIn("[*見出し*], [$y + 1$]", updated)
+        dialog.reject()
+
+    def test_complex_table_source_and_cancel_preserve_markup(self):
+        source = '#table(columns: 2, table.cell(colspan: 2)[*見出し*])'
+        self.editor.setPlainText(source)
+        self.editor.moveCursor(QTextCursor.Start)
+        seen = []
+        def cancel():
+            dialog = self.app.activeModalWidget()
+            seen.append(dialog.source.toPlainText())
+            dialog.source.setPlainText("#table([別])")
+            dialog.reject()
+        QTimer.singleShot(0, cancel)
+        self.window.table(edit=True)
+        self.assertEqual(seen, [source])
+        self.assertEqual(self.editor.toPlainText(), source)
+
     def test_external_edit_is_preserved_on_automatic_save(self):
         self.path.write_text("External", encoding="utf-8")
         self.editor.insertPlainText("local")
