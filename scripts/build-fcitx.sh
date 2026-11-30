@@ -7,8 +7,8 @@ trap 'rm -rf "$stage"' EXIT
 git -C "$stage" init -q
 git -C "$stage" fetch -q --depth 1 https://github.com/fcitx/fcitx5-qt.git bb7dfb0c0bea189d1ebd2d4dab1a1dfbdaed347a
 git -C "$stage" checkout -q --detach FETCH_HEAD
-cmake -S "$stage" -B "$stage/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON \
-    -DCMAKE_PREFIX_PATH="$qt_sdk" -DBUILD_ONLY_PLUGIN=ON -DENABLE_QT5=OFF \
+cmake -S "$stage" -B "$stage/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+    '-DCMAKE_INSTALL_RPATH=$ORIGIN/../../lib' -DCMAKE_PREFIX_PATH="$qt_sdk" -DBUILD_ONLY_PLUGIN=ON -DENABLE_QT5=OFF \
     -DENABLE_QT6_WAYLAND_WORKAROUND=OFF
 cmake --build "$stage/build" --target fcitx5platforminputcontextplugin-qt6 --parallel 2
 python - "$stage" <<'PY'
