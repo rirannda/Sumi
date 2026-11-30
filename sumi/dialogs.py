@@ -1,13 +1,15 @@
 import json
 import os
 import re
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTimer, QSize, QEvent
+from PySide6.QtGui import QFont, QTextCursor, QIcon
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox,
     QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QVBoxLayout, QWidget, QColorDialog)
-from .core import table_source
+    QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QVBoxLayout, QWidget, QColorDialog, QScrollArea)
+from .core import ASSETS, table_source
+from .project import RANGES, CHOICES
+from .math_palette import CATEGORIES, matrix
 from .editor import char_index
 from .jobs import RenderQueue
 
@@ -42,39 +44,78 @@ class EquationDialog(QDialog):
     def __init__(self, original="", parent=None):
         super().__init__(parent)
         self.setWindowTitle("数式エディター")
-        self.resize(540, 415)
+        self.resize(780, 660)
         layout = QVBoxLayout(self)
         self.display = QCheckBox("独立した行に表示")
         self.display.setChecked(not original or (original[1:2].isspace() and original[-2:-1].isspace()))
         row = QHBoxLayout()
         self.kind = QComboBox()
         self.kind.addItems(self.patterns)
-        row.addWidget(QLabel("構造"))
-        row.addWidget(self.kind)
+        self.show_fields = QCheckBox("構造化入力")
+        row.addWidget(self.show_fields)
         row.addStretch()
         row.addWidget(self.display)
         layout.addLayout(row)
         self.replacing = False
         self.draft = False
+        panel = QWidget()
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.addWidget(self.kind)
         self.fields = QFormLayout()
-        layout.addLayout(self.fields)
+        panel_layout.addLayout(self.fields)
+        layout.addWidget(panel)
+        self.show_fields.toggled.connect(panel.setVisible)
+        panel.hide()
         self.inputs = []
         self.kind.currentTextChanged.connect(self.rebuild)
         self.rebuild()
         self.apply_structure = QPushButton("構造を数式に追加")
         self.apply_structure.clicked.connect(self.append_structure)
-        layout.addWidget(self.apply_structure)
-        symbols = QHBoxLayout()
-        for label, code in [("π", "pi"), ("α", "alpha"), ("θ", "theta"), ("∞", "infinity"), ("≤", "<="), ("→", "->")]:
-            btn = QPushButton(label)
-            btn.clicked.connect(lambda checked=False, v=code: self.insert(v + " "))
-            symbols.addWidget(btn)
-        layout.addLayout(symbols)
+        panel_layout.addWidget(self.apply_structure)
         layout.addWidget(QLabel("Typst 数式"))
         self.source = QPlainTextEdit(original[1:-1].strip() if original else "")
         self.load_structure(self.source.toPlainText())
-        self.source.setMaximumHeight(86)
-        layout.addWidget(self.source)
+        self.show_fields.setChecked(self.replacing)
+        self.source.installEventFilter(self)
+        self.source.setMinimumHeight(70)
+        layout.addWidget(self.source, 1)
+        self.palette = QTabWidget()
+        self.palette.setUsesScrollButtons(True)
+        self.palette.setMinimumHeight(130)
+        layout.addWidget(self.palette, 2)
+        for category, entries in CATEGORIES.items():
+            page = QWidget()
+            grid = QGridLayout(page)
+            grid.setAlignment(Qt.AlignTop)
+            for index, entry in enumerate(entries):
+                btn = QPushButton(entry.label)
+                artwork = ASSETS / "math" / (entry.name + ".svg")
+                if artwork.is_file():
+                    btn.setIcon(QIcon(str(artwork)))
+                    btn.setIconSize(QSize(54, 30))
+                    btn.setText("")
+                btn.setMinimumHeight(38)
+                btn.setAccessibleName(entry.name)
+                btn.setToolTip(entry.tooltip)
+                btn.setAutoDefault(False)
+                btn.clicked.connect(lambda checked=False, entry=entry: self.palette_insert(entry))
+                grid.addWidget(btn, index // 6, index % 6)
+            if category == "ベクトル・行列":
+                controls = QHBoxLayout()
+                self.matrix_rows, self.matrix_cols = spin(1, 100, 2), spin(1, 100, 2)
+                for text, box in (("行", self.matrix_rows), ("列", self.matrix_cols)):
+                    controls.addWidget(QLabel(text))
+                    controls.addWidget(box)
+                add = QPushButton("行列を挿入")
+                add.setToolTip("指定した行・列で mat(...) を挿入")
+                add.clicked.connect(lambda: self.palette_insert())
+                controls.addWidget(add)
+                grid.addLayout(controls, grid.rowCount(), 0, 1, 6)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(page)
+            self.palette.addTab(scroll, category)
         self.preview = QSvgWidget()
         self.preview.renderer().setAspectRatioMode(Qt.KeepAspectRatio)
         self.preview.setFixedHeight(74)
@@ -146,7 +187,15 @@ class EquationDialog(QDialog):
         self.draft = True
         self.timer.start()
 
+    def eventFilter(self, watched, event):
+        if watched is self.source and event.type() == QEvent.FocusIn and self.draft:
+            self.append_structure()
+        return super().eventFilter(watched, event)
+
     def rebuild(self):
+        if self.draft:
+            self.append_structure()
+        self.field_kind = self.kind.currentText()
         while self.fields.rowCount():
             self.fields.removeRow(0)
         self.inputs = []
@@ -161,14 +210,36 @@ class EquationDialog(QDialog):
         self.source.insertPlainText(value)
         self.source.setFocus()
 
+    def palette_insert(self, entry=None):
+        if self.draft:
+            self.append_structure()
+        cursor = self.source.textCursor()
+        selected = cursor.selectedText().replace("\u2029", "\n")
+        fragment = entry.source(selected) if entry else matrix(self.matrix_rows.value(), self.matrix_cols.value())
+        body = self.source.toPlainText()
+        left = body[:char_index(body, cursor.selectionStart())]
+        right = body[char_index(body, cursor.selectionEnd()):]
+        if entry and not selected and left and (left[-1].isalnum() or left[-1] in ")]}"):
+            if entry.name in ("累乗・上付き", "下付き", "階乗", "プライム"):
+                fragment = fragment[1:]
+        if left[-1:].isalnum() and fragment[:1].isalnum():
+            fragment = " " + fragment
+        if fragment[-1:].isalnum() and right[:1].isalnum():
+            fragment += " "
+        self.insert(fragment)
+
     def structure(self):
         fields = [w.text().strip() or w.placeholderText() for w in self.inputs]
-        return self.patterns[self.kind.currentText()][1].format(*fields)
+        return self.patterns[self.field_kind][1].format(*fields)
 
     def append_structure(self):
         fragment = self.structure()
+        self.draft = False
         if self.replacing:
-            self.source.setPlainText(fragment)
+            cursor = self.source.textCursor()
+            cursor.select(QTextCursor.Document)
+            cursor.insertText(fragment)
+            self.source.setTextCursor(cursor)
             self.replacing = True
             self.apply_structure.setText("数式の構造を更新")
         else:
@@ -273,11 +344,10 @@ class SettingsDialog(QDialog):
                     box.setCurrentFont(QFont(value))
                 elif key in ("paper", "zoom"):
                     box = QComboBox()
-                    box.addItems(["生成り", "白", "薄緑"] if key == "paper" else ["幅に合わせる", "ページ全体", "100%"])
+                    box.addItems(CHOICES[key])
                     box.setCurrentText(value)
                 else:
-                    limits = dict(size=(8, 32), tab=(1, 8), delay=(100, 3000), width=(30, 200))
-                    box = spin(*limits[key], value)
+                    box = spin(*RANGES[key], value)
                 self.widgets[key] = box
                 form.addRow(label, box)
         buttons(self, outer, "設定を保存")

@@ -38,6 +38,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           test -f dist/Sumi/_internal/PySide6/Qt/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so
+          cp -r "$RUNNER_TEMP/sumi-fcitx-notices" dist/Sumi/Fcitx-Licenses
           xvfb-run -a dbus-run-session -- bash scripts/test-fcitx.sh
           tar -czf Sumi-Linux-x64.tar.gz -C dist Sumi
       - if: runner.os == 'Windows'

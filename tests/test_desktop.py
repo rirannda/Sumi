@@ -152,3 +152,115 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("#image", self.editor.toPlainText())
         self.window.tree.setFocus()
         self.wait(lambda: "#image" in self.path.read_text(encoding="utf-8"))
+
+    def test_palette_preserves_cursor_draft_preview_and_undo(self):
+        from PySide6.QtWidgets import QPushButton
+        from sumi.math_palette import CATEGORIES
+        dialog = EquationDialog("$frac(a, b)$", self.window)
+        dialog.show()
+        try:
+            def click(name):
+                button = next(b for b in dialog.palette.currentWidget().findChildren(QPushButton)
+                              if b.accessibleName() == name)
+                QTest.mouseClick(button, Qt.LeftButton)
+            self.assertEqual(dialog.palette.count(), len(CATEGORIES))
+            for i, (category, entries) in enumerate(CATEGORIES.items()):
+                dialog.source.setPlainText("π  x")
+                cur = dialog.source.textCursor()
+                cur.setPosition(2)
+                dialog.source.setTextCursor(cur)
+                dialog.palette.setCurrentIndex(i)
+                self.assertEqual(dialog.source.textCursor().position(), 2)
+                click(entries[0].name)
+                self.assertIn(entries[0].source(), dialog.source.toPlainText())
+            dialog.source.setPlainText("x + 1")
+            dialog.source.selectAll()
+            dialog.palette.setCurrentIndex(1)
+            click("平方根")
+            self.assertEqual(dialog.value(), "$sqrt(x + 1)$")
+            dialog.source.selectAll()
+            click("分数")
+            self.assertEqual(dialog.value(), "$frac(sqrt(x + 1), b)$")
+            dialog.source.undo()
+            self.assertEqual(dialog.value(), "$sqrt(x + 1)$")
+            dialog.source.redo()
+            dialog.load_structure(dialog.source.toPlainText())
+            dialog.inputs[1].selectAll()
+            QTest.keyClicks(dialog.inputs[1], "y")
+            dialog.palette.setCurrentIndex(0)
+            click("円周率")
+            self.assertEqual(dialog.value(), "$frac(sqrt(x + 1), y)pi$")
+            self.wait(lambda: dialog.preview.renderer().isValid())
+            dialog.palette.setCurrentIndex(4)
+            dialog.matrix_rows.setValue(3)
+            dialog.matrix_cols.setValue(1)
+            dialog.source.selectAll()
+            next(b for b in dialog.palette.currentWidget().findChildren(QPushButton) if b.text() == "行列を挿入").click()
+            self.assertEqual(dialog.value(), "$mat(a_(1,1); a_(2,1); a_(3,1))$")
+        finally:
+            dialog.reject()
+
+    def test_cancel_palette_leaves_document_intact(self):
+        before = self.editor.toPlainText()
+        def cancel():
+            dialog = self.app.activeModalWidget()
+            dialog.source.setPlainText("x^2")
+            dialog.reject()
+        QTimer.singleShot(40, cancel)
+        self.window.math()
+        self.assertEqual(self.editor.toPlainText(), before)
+
+    def test_project_settings_template_and_missing_template(self):
+        from PySide6.QtWidgets import QCheckBox, QLineEdit
+        root = self.path.parent
+        (root / "sumi.json").write_text('{"tab": 7, "numbers": false}')
+        self.window.set_project(root)
+        self.assertEqual(self.editor.tab_spaces, 7)
+        self.assertFalse(self.editor.numbers)
+        template = root / "template.typ"
+        template.write_text("= 雛形", encoding="utf-8")
+        observed = []
+        def choose():
+            dialog = self.app.activeModalWidget()
+            box = next(b for b in dialog.findChildren(QCheckBox) if "テンプレート" in b.text())
+            observed.append(box.isChecked())
+            box.setChecked(True)
+            dialog.findChild(QLineEdit, "fileNameEdit").setText("from-template.typ")
+            dialog.accept()
+        QTimer.singleShot(40, choose)
+        self.window.new_file()
+        self.assertEqual(self.editor.toPlainText(), "= 雛形")
+        self.window.set_project(root, self.path)
+        (root / "from-template.typ").unlink()
+        template.unlink()
+        QTimer.singleShot(40, choose)
+        with patch.object(self.window, "message") as message:
+            self.window.new_file()
+        self.assertIn("template.typ", str(message.call_args))
+        self.assertFalse((root / "from-template.typ").exists())
+        self.assertEqual(observed, [True, False])
+        other = root / "other"
+        other.mkdir()
+        self.window.set_project(other)
+        self.assertEqual(self.window.prefs, self.window.global_prefs)
+
+    def test_local_completion_pairs_and_ime_commit(self):
+        from PySide6.QtGui import QInputMethodEvent
+        (self.path.parent / "lib.typ").write_text("#let helper(x) = x")
+        self.editor.setPlainText('#import "lib.typ": *\n#let custom(x) = x\n#cu')
+        self.editor.moveCursor(QTextCursor.End)
+        self.editor.setFocus()
+        QTest.keyClick(self.editor, Qt.Key_Space, Qt.ControlModifier)
+        self.assertEqual(self.editor.completer.currentCompletion(), "#custom")
+        self.assertIn("#helper", self.editor.names.stringList())
+        self.editor.completer.popup().hide()
+        self.editor.clear()
+        QTest.keyClicks(self.editor, '("')
+        self.assertEqual(self.editor.toPlainText(), '("")')
+        self.app.sendEvent(self.editor, QInputMethodEvent("にほん", []))
+        self.assertTrue(self.editor.preedit)
+        event = QInputMethodEvent()
+        event.setCommitString("日本")
+        self.app.sendEvent(self.editor, event)
+        QTest.keyClicks(self.editor, '")')
+        self.assertEqual(self.editor.toPlainText(), '("日本")')

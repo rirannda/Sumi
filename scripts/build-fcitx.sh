@@ -24,3 +24,9 @@ loader = QPluginLoader(str(plugin))
 if not loader.load():
     sys.exit(loader.errorString())
 PY
+if [[ -n "${RUNNER_TEMP:-}" ]]; then
+    notices="$RUNNER_TEMP/sumi-fcitx-notices"
+    mkdir -p "$notices"
+    cp "$stage"/LICENSES/*.txt "$notices/"
+    grep -rhE 'SPDX-FileCopyrightText:|Copyright \(C\)' "$stage/qt6/platforminputcontext" "$stage/qt6/dbusaddons" "$stage/common" | sort -u > "$notices/AUTHORS"
+fi

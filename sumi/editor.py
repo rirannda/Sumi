@@ -1,12 +1,13 @@
 import re
 
-from PySide6.QtCore import Qt, QRect, Signal
+from PySide6.QtCore import Qt, QRect, Signal, QStringListModel, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QTextCharFormat, QSyntaxHighlighter, QTextCursor
 from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QWidget
 from pygments.lexers.typst import TypstLexer
 from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, String
 
 from .core import math_span
+from .project import completion_names
 
 
 def units(text):
@@ -112,7 +113,13 @@ class Editor(QPlainTextEdit):
         self.suggestions = True
         self.gutter = Gutter(self)
         self.highlighter = Highlight(self.document())
-        self.completer = QCompleter(sorted(WORDS), self)
+        self.path = self.root = None
+        self.preedit = False
+        self.names = QStringListModel(sorted(WORDS), self)
+        self.completer = QCompleter(self.names, self)
+        self.refresh_timer = QTimer(self, interval=160, singleShot=True)
+        self.refresh_timer.timeout.connect(self.refresh_names)
+        self.textChanged.connect(self.refresh_timer.start)
         self.completer.setWidget(self)
         self.completer.setCaseSensitivity(Qt.CaseInsensitive)
         self.completer.activated[str].connect(self.finish_completion)
@@ -140,7 +147,7 @@ class Editor(QPlainTextEdit):
     def prefix(self):
         cursor = self.textCursor()
         cursor.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
-        match = re.search(r"#?[A-Za-z][\w.-]*$|#$", cursor.selectedText())
+        match = re.search(r"#?[^\W\d][\w.-]*$|#$", cursor.selectedText())
         return match[0] if match else ""
 
     def finish_completion(self, word):
@@ -149,11 +156,49 @@ class Editor(QPlainTextEdit):
         cursor.insertText(word)
         self.setTextCursor(cursor)
 
+    def refresh_names(self):
+        self.refresh_timer.stop()
+        names = completion_names(self.toPlainText(), self.path, self.root)
+        options = sorted(set(WORDS) | names | {"#" + name for name in names})
+        if options != self.names.stringList():
+            self.names.setStringList(options)
+
+    def inputMethodEvent(self, event):
+        self.preedit = bool(event.preeditString())
+        self.completer.popup().hide()
+        super().inputMethodEvent(event)
+
+    def pair_key(self, event):
+        if self.isReadOnly() or event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            return False
+        pairs = {"(": ")", "[": "]", "{": "}", '"': '"'}
+        key = event.text()
+        cursor = self.textCursor()
+        ahead = self.document().characterAt(cursor.position())
+        if key in pairs.values() and key == ahead and not cursor.hasSelection():
+            cursor.movePosition(QTextCursor.Right)
+        elif key in pairs:
+            selected = cursor.selectedText().replace("\u2029", "\n")
+            cursor.insertText(key + selected + pairs[key])
+            cursor.movePosition(QTextCursor.Left)
+        else:
+            return False
+        self.setTextCursor(cursor)
+        self.completer.popup().hide()
+        return True
+
     def keyPressEvent(self, event):
+        if self.preedit:
+            super().keyPressEvent(event)
+            return
+        if self.pair_key(event):
+            return
         if self.completer.popup().isVisible() and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Escape):
             event.ignore()
             return
         explicit = event.key() == Qt.Key_Space and event.modifiers() == Qt.ControlModifier
+        if explicit:
+            self.refresh_names()
         if not explicit:
             if event.key() == Qt.Key_Tab and not event.modifiers():
                 self.insertPlainText(" " * self.tab_spaces)

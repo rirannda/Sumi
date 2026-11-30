@@ -22,6 +22,7 @@ from .core import ASSETS, Formatter, atomic_write, install_highlighter, new_sour
 from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, ThemeDialog
 from .editor import Editor
 from .jobs import RenderQueue
+from .project import project_preferences
 
 
 def icon(name):
@@ -91,6 +92,8 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon(str(ASSETS / "mark.svg")))
         self.settings = QSettings("Sumi", "TypstEditor")
         self.prefs = {k: self.settings.value("prefs/" + k, v, type=type(v)) for k, v in DEFAULTS.items()}
+        self.global_prefs = self.prefs.copy()
+        self.overrides = {}
         self.path = self.root = self.original = self.formatter = None
         self.loading = self.saving = self.editing_dialog = self.deferred_save = False
         self.pdf_data = b""
@@ -313,6 +316,12 @@ class Window(QMainWindow):
                 return
         if root is not None:
             self.root = root
+            self.overrides, errors = project_preferences(root, DEFAULTS)
+            self.prefs = self.global_prefs | self.overrides
+            self.apply_prefs()
+            if errors:
+                self.message("sumi.json の設定を読み込めませんでした: " + ", ".join(errors))
+        self.editor.path, self.editor.root = path, self.root
         self.path, self.original = path, data
         self.loading = True
         self.editor.setPlainText(text)
@@ -415,6 +424,9 @@ class Window(QMainWindow):
         box.setChecked(self.prefs["hl"])
         layout = dialog.layout()
         layout.addWidget(box, layout.rowCount(), 0, 1, layout.columnCount())
+        template = QCheckBox("プロジェクトの文書テンプレートを使う")
+        template.setChecked((self.root / "template.typ").is_file())
+        layout.addWidget(template, layout.rowCount(), 0, 1, layout.columnCount())
         if not dialog.exec():
             return
         if not self.leave():
@@ -424,10 +436,16 @@ class Window(QMainWindow):
         try:
             if path.exists():
                 raise FileExistsError("同名のファイルがあります。別の名前を指定してください。")
+            body = None
+            if template.isChecked():
+                template_path = root / "template.typ"
+                if not template_path.is_file():
+                    raise ValueError("プロジェクトルートに template.typ がありません。")
+                body = template_path.read_text(encoding="utf-8-sig")
             if box.isChecked():
                 install_highlighter(root)
             with path.open("x", encoding="utf-8") as stream:
-                stream.write(new_source(box.isChecked()))
+                stream.write(new_source(box.isChecked(), body))
             self.set_project(root, path, check_changes=False)
         except (OSError, ValueError) as exc:
             self.message(exc)
@@ -506,6 +524,7 @@ class Window(QMainWindow):
 
     @contextmanager
     def edit_transaction(self):
+        revision = self.editor.document().revision()
         self.editing_dialog = True
         try:
             yield
@@ -513,7 +532,8 @@ class Window(QMainWindow):
             self.editing_dialog = False
             if self.deferred_save:
                 self.deferred_save = False
-                self.blur_save()
+                if revision != self.editor.document().revision():
+                    self.blur_save()
 
     def blur_save(self):
         if self.editing_dialog:
@@ -733,10 +753,11 @@ class Window(QMainWindow):
             self.message(exc)
 
     def preferences(self):
-        dialog = SettingsDialog(self.prefs, self)
+        dialog = SettingsDialog(self.global_prefs, self)
         if dialog.exec():
-            self.prefs = dialog.values()
-            for k, v in self.prefs.items():
+            self.global_prefs = dialog.values()
+            self.prefs = self.global_prefs | self.overrides
+            for k, v in self.global_prefs.items():
                 self.settings.setValue("prefs/" + k, v)
             self.apply_prefs()
             if self.prefs["live"]:

@@ -42,8 +42,10 @@ def install_highlighter(root: Path):
         src.rename(target)
 
 
-def new_source(use_hl: bool) -> str:
+def new_source(use_hl: bool, template: str | None = None) -> str:
     header = '#import "/typ-hl/lib.typ": hl-init\n#show: hl-init\n\n' if use_hl else ""
+    if template is not None:
+        return (header if "#show: hl-init" not in template else "") + template
     return header + '#set text(lang: "ja", font: ("Libertinus Serif", "Noto Serif CJK JP", "Yu Mincho", "MS Mincho"))\n\n= 新しい文書\n\n'
 
 
