@@ -20,11 +20,18 @@ Name=mozc
 [GroupOrder]
 0=Default
 PROFILE
-fcitx5 -d
+fcitx5 &
+ime_pid=$!
 touch "$stage/ime-test.typ"
 dist/Sumi/Sumi "$stage/ime-test.typ" &
 app_pid=$!
-trap 'kill "$app_pid" || true; fcitx5-remote -e || true; rm -rf "$stage"' EXIT
+cleanup() {
+    kill "$app_pid" "$ime_pid" 2>/dev/null || true
+    wait "$app_pid" || true
+    wait "$ime_pid" || true
+    rm -rf "$stage"
+}
+trap cleanup EXIT
 window=$(timeout 30 xdotool search --sync --onlyvisible --name '^ime-test.typ')
 xdotool windowfocus --sync "$window" mousemove --window "$window" 450 220 click 1
 for attempt in {1..30}; do
