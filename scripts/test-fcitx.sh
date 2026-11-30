@@ -33,7 +33,7 @@ for attempt in {1..30}; do
     sleep 0.3
 done
 test "$(fcitx5-remote -n)" = mozc
-xdotool type --delay 150 'nihon'
+xdotool type --delay 150 'nihonn'
 xdotool key Return
 sleep 0.4
 xdotool key ctrl+s
