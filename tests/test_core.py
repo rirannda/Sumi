@@ -54,10 +54,10 @@ class DocumentTests(unittest.TestCase):
         a, b = math_span(source, i, i + 2)
         self.assertEqual(source[a:b], "$ frac(a, sqrt(b)) $")
 
-    def test_every_palette_entry_compiles_in_math_mode(self):
+    def test_every_palette_example_compiles_in_math_mode(self):
         from sumi.math_palette import CATEGORIES, matrix
         for category, entries in CATEGORIES.items():
             with self.subTest(category=category):
-                source = "\n\n".join("$ " + item.source() + " $" for item in entries)
+                source = "\n\n".join("$ " + item.example() + " $" for item in entries)
                 self.assertTrue(typst.compile(source.encode()).startswith(b"%PDF"))
-        self.assertEqual(matrix(1, 3), "mat(a_(1,1), a_(1,2), a_(1,3))")
+        self.assertEqual(matrix(1, 3).insertion(), ("mat(, , )", 4))

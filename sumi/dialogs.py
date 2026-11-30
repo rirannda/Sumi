@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
     QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QVBoxLayout, QWidget, QColorDialog, QScrollArea)
 from .core import ASSETS, table_source
 from .project import RANGES, CHOICES
-from .math_palette import CATEGORIES, matrix
-from .editor import char_index
+from .math_palette import CATEGORIES, fill_operands, matrix
+from .editor import char_index, units
 from .jobs import RenderQueue
 
 
@@ -37,7 +37,7 @@ class EquationDialog(QDialog):
         "上付き": (("底", "指数"), "({})^({})"),
         "下付き": (("文字", "添字"), "({})_({})"),
         "総和": (("下限", "上限", "項"), "sum_({})^({}) {}"),
-        "積分": (("下限", "上限", "被積分関数"), "integral_({})^({}) {} dif x"),
+        "積分": (("下限", "上限", "被積分関数", "積分変数"), "integral_({})^({}) {} dif {}"),
         "行列": (("第1行", "第2行"), "mat({}; {})"),
     }
 
@@ -199,15 +199,18 @@ class EquationDialog(QDialog):
         while self.fields.rowCount():
             self.fields.removeRow(0)
         self.inputs = []
-        for i, label in enumerate(self.patterns[self.kind.currentText()][0]):
+        for label in self.patterns[self.kind.currentText()][0]:
             field = QLineEdit()
-            field.setPlaceholderText(("a", "b", "x")[i])
+            field.setPlaceholderText(label)
             field.textEdited.connect(self.field_edited)
             self.fields.addRow(label, field)
             self.inputs.append(field)
 
-    def insert(self, value):
-        self.source.insertPlainText(value)
+    def insert(self, cursor, fragment, caret):
+        start = cursor.selectionStart()
+        cursor.insertText(fragment)
+        cursor.setPosition(start + units(fragment[:caret]))
+        self.source.setTextCursor(cursor)
         self.source.setFocus()
 
     def palette_insert(self, entry=None):
@@ -215,46 +218,48 @@ class EquationDialog(QDialog):
             self.append_structure()
         cursor = self.source.textCursor()
         selected = cursor.selectedText().replace("\u2029", "\n")
-        fragment = entry.source(selected) if entry else matrix(self.matrix_rows.value(), self.matrix_cols.value())
         body = self.source.toPlainText()
         left = body[:char_index(body, cursor.selectionStart())]
         right = body[char_index(body, cursor.selectionEnd()):]
-        if entry and not selected and left and (left[-1].isalnum() or left[-1] in ")]}"):
-            if entry.name in ("累乗・上付き", "下付き", "階乗", "プライム"):
-                fragment = fragment[1:]
+        if entry is None:
+            entry = matrix(self.matrix_rows.value(), self.matrix_cols.value())
+        after_base = bool(left and (left[-1].isalnum() or left[-1] in ")]}"))
+        fragment, caret = entry.insertion(selected, after_base=after_base)
         if left[-1:].isalnum() and fragment[:1].isalnum():
             fragment = " " + fragment
+            caret += 1
         if fragment[-1:].isalnum() and right[:1].isalnum():
+            if caret == len(fragment):
+                caret += 1
             fragment += " "
-        self.insert(fragment)
+        self.insert(cursor, fragment, caret)
 
     def structure(self):
-        fields = [w.text().strip() or w.placeholderText() for w in self.inputs]
-        return self.patterns[self.field_kind][1].format(*fields)
+        fields = [w.text().strip() for w in self.inputs]
+        return fill_operands(self.patterns[self.field_kind][1].split("{}"), fields)
 
     def append_structure(self):
-        fragment = self.structure()
+        fragment, caret = self.structure()
         self.draft = False
-        if self.replacing:
-            cursor = self.source.textCursor()
+        replacing = self.replacing
+        cursor = self.source.textCursor()
+        if replacing:
             cursor.select(QTextCursor.Document)
-            cursor.insertText(fragment)
-            self.source.setTextCursor(cursor)
+        self.insert(cursor, fragment, caret)
+        if replacing:
             self.replacing = True
             self.apply_structure.setText("数式の構造を更新")
-        else:
-            self.insert(fragment)
-        self.draft = False
 
     def value(self):
         pad = " " if self.display.isChecked() else ""
         body = self.source.toPlainText()
         if self.draft:
+            fragment, _ = self.structure()
             if self.replacing:
-                body = self.structure()
+                body = fragment
             else:
                 cur = self.source.textCursor()
-                body = body[:char_index(body, cur.selectionStart())] + self.structure() + body[char_index(body, cur.selectionEnd()):]
+                body = body[:char_index(body, cur.selectionStart())] + fragment + body[char_index(body, cur.selectionEnd()):]
         return "$" + pad + body.strip() + pad + "$"
 
     def render(self):
