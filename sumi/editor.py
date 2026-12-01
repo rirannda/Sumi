@@ -100,6 +100,17 @@ class Gutter(QWidget):
             block = block.next()
 
 
+AUTO_PAIRS = {"(": ")", "[": "]", "{": "}", '"': '"'}
+SURROUND_PAIRS = {
+    **AUTO_PAIRS,
+    **{mark: mark for mark in ("$", "*", "_", "`", "|", "‖", "'")},
+    "<": ">", "“": "”", "‘": "’", "«": "»", "‹": "›",
+    "（": "）", "［": "］", "｛": "｝", "「": "」", "『": "』",
+    "【": "】", "〈": "〉", "《": "》", "〔": "〕", "〖": "〗",
+    "⟨": "⟩", "⌊": "⌋", "⌈": "⌉",
+}
+
+
 class Editor(QPlainTextEdit):
     imagePasted = Signal(object)
     editMath = Signal()
@@ -166,23 +177,31 @@ class Editor(QPlainTextEdit):
             self.names.setStringList(options)
 
     def inputMethodEvent(self, event):
+        composing = self.preedit or bool(event.preeditString())
         self.preedit = bool(event.preeditString())
         self.completer.popup().hide()
+        direct_commit = not composing and not event.attributes() and not (
+            event.replacementStart() or event.replacementLength()
+        )
+        if direct_commit and self.textCursor().hasSelection() and self.type_pair(event.commitString()):
+            event.accept()
+            return
         super().inputMethodEvent(event)
 
-    def pair_key(self, event):
-        if self.isReadOnly() or event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+    def type_pair(self, key):
+        if self.isReadOnly():
             return False
-        pairs = {"(": ")", "[": "]", "{": "}", '"': '"'}
-        key = event.text()
         cursor = self.textCursor()
-        ahead = self.document().characterAt(cursor.position())
-        if key in pairs.values() and key == ahead and not cursor.hasSelection():
-            cursor.movePosition(QTextCursor.Right)
+        has_selection = cursor.hasSelection()
+        pairs = SURROUND_PAIRS if has_selection else AUTO_PAIRS
+        if (not has_selection and key in AUTO_PAIRS.values()
+                and key == self.document().characterAt(cursor.position())):
+            cursor.setPosition(cursor.position() + units(key))
         elif key in pairs:
             selected = cursor.selectedText().replace("\u2029", "\n")
-            cursor.insertText(key + selected + pairs[key])
-            cursor.movePosition(QTextCursor.Left)
+            closing = pairs[key]
+            cursor.insertText(key + selected + closing)
+            cursor.setPosition(cursor.position() - units(closing))
         else:
             return False
         self.setTextCursor(cursor)
@@ -193,7 +212,10 @@ class Editor(QPlainTextEdit):
         if self.preedit:
             super().keyPressEvent(event)
             return
-        if self.pair_key(event):
+        modifiers = event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        # Windows also reports AltGr-generated text as Ctrl+Alt.
+        altgr_selection = modifiers == (Qt.ControlModifier | Qt.AltModifier) and self.textCursor().hasSelection()
+        if (not modifiers or altgr_selection) and self.type_pair(event.text()):
             return
         if self.completer.popup().isVisible() and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Escape):
             event.ignore()

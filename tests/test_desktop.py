@@ -366,6 +366,58 @@ class DesktopTests(unittest.TestCase):
         self.window.set_project(other)
         self.assertEqual(self.window.prefs, self.window.global_prefs)
 
+    def test_typed_delimiters_surround_the_entire_selection(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+
+        before, selected, after = "前🌿 ", "式𝑥\n次の行", " 後"
+        for opening, closing in (("$", "$"), ("*", "*"), ("_", "_"), ("`", "`"),
+                                 ("<", ">"), ("|", "|"), ("'", "'"), ('"', '"'),
+                                 ("(", ")"), ("[", "]"), ("{", "}"), ("「", "」")):
+            with self.subTest(opening=opening):
+                self.editor.setPlainText(before + selected + after)
+                cur = self.editor.textCursor()
+                cur.setPosition(units(before + selected))
+                cur.setPosition(units(before), QTextCursor.KeepAnchor)
+                self.editor.setTextCursor(cur)
+                if opening.isascii():
+                    QTest.keyClicks(self.editor, opening)
+                else:
+                    event = QKeyEvent(QEvent.KeyPress, Qt.Key_unknown, Qt.NoModifier, opening)
+                    self.app.sendEvent(self.editor, event)
+                wrapped = before + opening + selected + closing + after
+                self.assertEqual(self.editor.toPlainText(), wrapped)
+                self.assertEqual(self.editor.textCursor().position(), units(before + opening + selected))
+                self.editor.undo()
+                self.assertEqual(self.editor.toPlainText(), before + selected + after)
+                self.editor.redo()
+                self.assertEqual(self.editor.toPlainText(), wrapped)
+
+        self.editor.setPlainText("label")
+        self.editor.selectAll()
+        altgr = QKeyEvent(QEvent.KeyPress, Qt.Key_Bar, Qt.ControlModifier | Qt.AltModifier, "|")
+        self.app.sendEvent(self.editor, altgr)
+        self.assertEqual(self.editor.toPlainText(), "|label|")
+
+        self.editor.clear()
+        QTest.keyClicks(self.editor, "$*_")
+        self.assertEqual(self.editor.toPlainText(), "$*_")
+
+    def test_direct_ime_delimiter_commit_and_normal_replacement(self):
+        from PySide6.QtGui import QInputMethodEvent
+
+        self.editor.setPlainText("選択範囲")
+        self.editor.selectAll()
+        event = QInputMethodEvent()
+        event.setCommitString("「")
+        self.app.sendEvent(self.editor, event)
+        self.assertEqual(self.editor.toPlainText(), "「選択範囲」")
+        self.editor.selectAll()
+        event = QInputMethodEvent()
+        event.setCommitString("通常の確定")
+        self.app.sendEvent(self.editor, event)
+        self.assertEqual(self.editor.toPlainText(), "通常の確定")
+
     def test_local_completion_pairs_and_ime_commit(self):
         from PySide6.QtGui import QInputMethodEvent
         (self.path.parent / "lib.typ").write_text("#let helper(x) = x")
