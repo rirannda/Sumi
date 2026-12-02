@@ -264,7 +264,7 @@ class EquationDialog(QDialog):
         return "$" + pad + body.strip() + pad + "$"
 
     def render(self):
-        self.queue.submit(None, None, '#set page(width:auto, height:auto, margin:5pt)\n#set text(size:18pt)\n' + self.value())
+        self.queue.submit(None, None, '#set page(width:auto, height:auto, margin:5pt, fill:rgb("202925"))\n#set text(size:18pt, fill:rgb("e4eae4"))\n' + self.value())
 
     def rendered(self, seq, svg, error, source_map):
         if svg:
@@ -356,9 +356,9 @@ class TableDialog(QDialog):
 
 
 DEFAULTS = dict(font="Consolas" if os.name == "nt" else "DejaVu Sans Mono",
-    size=13, tab=2, numbers=True, wrap=True, indent=True, completion=True,
+    size=13, tab=2, guides=True, numbers=True, wrap=True, indent=True, completion=True,
     live=True, delay=450, autosave=True, format=True, compile=True, width=88,
-    paper="生成り", hl=False, zoom="幅に合わせる")
+    paper="墨", hl=False, zoom="幅に合わせる")
 
 
 class SettingsDialog(QDialog):
@@ -372,7 +372,7 @@ class SettingsDialog(QDialog):
         self.widgets = {}
         groups = [
             ("エディター", [("font", "フォント"), ("size", "文字サイズ (pt)"), ("tab", "タブ幅"),
-             ("numbers", "行番号"), ("wrap", "長い行の折り返し"), ("indent", "自動インデント"), ("completion", "入力時の補完"), ("paper", "紙面の色")]),
+             ("numbers", "行番号"), ("wrap", "長い行の折り返し"), ("indent", "自動インデント"), ("guides", "インデントガイド"), ("completion", "入力時の補完"), ("paper", "原稿エディターの背景")]),
             ("プレビュー", [("live", "入力時に自動更新"), ("delay", "更新までの待機 (ms)"), ("zoom", "初期倍率")]),
             ("ファイル", [("autosave", "フォーカスを外したときに保存"), ("format", "保存時に Typstyle で整形"),
              ("width", "整形の行幅"), ("compile", "保存時にコンパイル"), ("hl", "新規文書で typ-hl を既定にする")])]

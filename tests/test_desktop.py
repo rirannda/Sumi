@@ -7,19 +7,21 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt, QSettings, QTimer
+from PySide6.QtCore import Qt, QSettings, QPoint, QTimer
 from PySide6.QtGui import QImage, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QTableWidgetItem
 from sumi.dialogs import EquationDialog, TableDialog
 from sumi.editor import units
 from sumi.window import Window
+from sumi.style import apply_theme
 
 
 class DesktopTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+        apply_theme(cls.app)
         cls.config = tempfile.TemporaryDirectory()
         QSettings.setDefaultFormat(QSettings.IniFormat)
         QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, cls.config.name)
@@ -475,6 +477,61 @@ class DesktopTests(unittest.TestCase):
         event.setCommitString("通常の確定")
         self.app.sendEvent(self.editor, event)
         self.assertEqual(self.editor.toPlainText(), "通常の確定")
+
+    def test_dark_interface_white_pdf_and_indent_guides(self):
+        from PySide6.QtGui import QPalette
+        from sumi.dialogs import SettingsDialog
+        dialog = SettingsDialog(self.window.prefs, self.window)
+        self.assertLess(dialog.palette().color(QPalette.Window).lightness(), 80)
+        self.assertTrue(dialog.widgets["guides"].isChecked())
+        view = self.window.view
+        corner = (view.page_layout()[0].topLeft() - view.scroll_offset()).toPoint()
+        viewport = view.viewport().grab().toImage()
+        self.assertEqual(viewport.pixelColor(corner + QPoint(5, 5)).name(), "#ffffff")
+        self.assertLess(viewport.pixelColor(1, 1).lightness(), 80)
+        self.assertEqual(self.window.prefs["paper"], "墨")
+        self.editor.setPlainText("first\n    body\n\t\tmore")
+        def guide_positions(n):
+            cursor = QTextCursor(self.editor.document().findBlockByNumber(n))
+            y = self.editor.cursorRect(cursor).center().y()
+            image = self.editor.viewport().grab().toImage()
+            return [x for x in range(110) if image.pixelColor(x, y).name() == self.editor.guide_color]
+        spaces = guide_positions(1)
+        self.assertEqual(len(spaces), 2)
+        tabs = guide_positions(2)
+        self.assertEqual(len(tabs), 2)
+        self.assertTrue(all(abs(a - b) <= 1 for a, b in zip(spaces, tabs)))
+        self.window.prefs.update(guides=False, paper="白")
+        self.window.apply_prefs()
+        self.assertEqual(guide_positions(1), [])
+        self.assertEqual(self.editor.paper, "#ffffff")
+        dialog.reject()
+
+    def test_call_completion_lists_values_and_replaces_quoted_text(self):
+        ed = self.editor
+        ed.clear()
+        ed.setFocus()
+        QTest.keyClicks(ed, "#set text(styl")
+        self.assertTrue(ed.completer.popup().isVisible())
+        self.assertEqual(ed.completer.currentCompletion(), "style: ")
+        QTest.keyClick(ed, Qt.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(ed.call_options.stringList(), ['"italic"', '"normal"', '"oblique"'])
+        QTest.keyClicks(ed, '"it')
+        QTest.keyClick(ed, Qt.Key_Tab)
+        self.assertEqual(ed.toPlainText(), '#set text(style: "italic")')
+        QTest.keyClicks(ed, ", w")
+        self.assertNotIn("style: ", ed.call_options.stringList())
+        self.assertIn("weight: ", ed.call_options.stringList())
+        ed.completer.popup().hide()
+        ed.suggestions = False
+        ed.setPlainText('#set text(style: "normal")')
+        cursor = ed.textCursor()
+        cursor.setPosition(ed.toPlainText().index("normal") + 2)
+        ed.setTextCursor(cursor)
+        QTest.keyClick(ed, Qt.Key_Space, Qt.ControlModifier)
+        QTest.keyClick(ed, Qt.Key_Return)
+        self.assertEqual(ed.toPlainText(), '#set text(style: "normal")')
 
     def test_local_completion_pairs_and_ime_commit(self):
         from PySide6.QtGui import QInputMethodEvent

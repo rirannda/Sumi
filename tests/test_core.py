@@ -58,6 +58,28 @@ class DocumentTests(unittest.TestCase):
         self.assertGreater(positions.at_source(units(source[:source.index("lines")])).top,
                            positions.at_source(units(source[:source.index("Multiple")])).top)
 
+    def test_context_completion_uses_innermost_call_and_imported_signatures(self):
+        from sumi.completion import context_suggestions
+        from sumi.project import completion_index
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib.typ").write_text("#let badge(body, rounded: true) = body")
+            source = '#import "lib.typ": badge as tag\n#let card(body, loud: false) = body\n'
+            _, signatures = completion_index(source, root / "main.typ", root)
+            def options(call):
+                pos = len(source) + call.index("|")
+                result = context_suggestions(source + call.replace("|", ""), pos, signatures)
+                return result.choices if result else []
+            self.assertEqual(options('#tag(rou|)'), ['rounded: '])
+            self.assertEqual(options('#card(loud: |)'), ['false', 'true'])
+            self.assertIn("style: ", options('#text(fill: red,\n /* ignored , ) */ st|yle: "normal")'))
+            self.assertIn('"a4"', options('#set page(paper: "a|")'))
+            self.assertIn("center", options('#block[inside #align(|)]'))
+            self.assertNotIn("fill: ", options('#text(fill: red, |)'))
+            self.assertEqual(options('#text[plain |]'), [])
+            self.assertIn('"skewed"', options('$frac(a,b,style: |)$'))
+
     def test_table_cells_remain_literal_and_formatting_is_idempotent(self):
         source = table_source([["名前", "式"], ['] #"xx"', "$a\\b$\n次の行"]], True)
         formatter = Formatter()

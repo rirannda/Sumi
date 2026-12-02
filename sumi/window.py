@@ -23,6 +23,7 @@ from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, Them
 from .editor import Editor
 from .jobs import RenderQueue
 from .preview import PreviewView
+from .style import CANVAS, PAPERS
 from .project import project_preferences
 from .tables import table_span
 
@@ -93,6 +94,10 @@ class Window(QMainWindow):
         self.setWindowTitle("Sumi — Typst Editor")
         self.setWindowIcon(QIcon(str(ASSETS / "mark.svg")))
         self.settings = QSettings("Sumi", "TypstEditor")
+        if not self.settings.contains("appearance/dark-default"):
+            if self.settings.value("prefs/paper") == "生成り":
+                self.settings.remove("prefs/paper")
+            self.settings.setValue("appearance/dark-default", True)
         self.prefs = {k: self.settings.value("prefs/" + k, v, type=type(v)) for k, v in DEFAULTS.items()}
         self.global_prefs = self.prefs.copy()
         self.overrides = {}
@@ -239,16 +244,16 @@ class Window(QMainWindow):
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
         self.view.setDocumentMargins(QMargins(20, 18, 20, 18))
         self.view.setPageSpacing(12)
-        self.view.setStyleSheet("QPdfView {border: none; background: #e1e6dc;}")
+        self.view.setStyleSheet(f"QPdfView {{border: none; background: {CANVAS};}}")
         palette = self.view.palette()
-        palette.setColor(QPalette.Dark, QColor("#e1e6dc"))
+        palette.setColor(QPalette.Dark, QColor(CANVAS))
         self.view.setPalette(palette)
         self.view.setDocument(self.pdf)
         prev.addWidget(self.view, 1)
         self.error = QPlainTextEdit()
         self.error.setReadOnly(True)
         self.error.setMaximumHeight(125)
-        self.error.setStyleSheet("background:#f6e9df; color:#78442f;")
+        self.error.setObjectName("error")
         self.error.hide()
         prev.addWidget(self.error)
         self.split.setSizes([206, 555, 579])
@@ -796,8 +801,8 @@ class Window(QMainWindow):
         self.editor.numbers, self.editor.tab_spaces = p["numbers"], p["tab"]
         self.editor.auto_indent, self.editor.suggestions = p["indent"], p["completion"]
         self.editor.setLineWrapMode(QPlainTextEdit.WidgetWidth if p["wrap"] else QPlainTextEdit.NoWrap)
-        self.editor.paper = {"生成り":"#fffef9","白":"#ffffff","薄緑":"#f3f7ed"}[p["paper"]]
-        self.editor.setStyleSheet("QPlainTextEdit#source {background:" + self.editor.paper + ";}")
+        self.editor.guides = p["guides"]
+        self.editor.set_paper(PAPERS[p["paper"]], dark=p["paper"] == "墨")
         self.editor.update_gutter()
         self.set_zoom(p["zoom"])
         self.timer.stop()
