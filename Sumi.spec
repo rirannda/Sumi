@@ -1,6 +1,6 @@
 # PyInstaller builds a directory bundle on each target operating system.
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, get_package_paths
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata, get_package_paths
 
 # The Wasmtime wheel loads a private library via ctypes. Its leading
 # underscore does not match PyInstaller's usual shared-library patterns.
@@ -13,7 +13,8 @@ input_plugin = qt_dir / "plugins/platforminputcontexts/libfcitx5platforminputcon
 if input_plugin.is_file():
     runtime.append((str(input_plugin), "PySide6/Qt/plugins/platforminputcontexts"))
 a = Analysis(["sumi/__main__.py"], pathex=["."], binaries=runtime,
-             datas=collect_data_files("sumi"), hiddenimports=[],
+             datas=collect_data_files("sumi") + copy_metadata("pypdfium2") + copy_metadata("fast-diff-match-patch"),
+             hiddenimports=[],
              excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Sumi", console=False)

@@ -38,6 +38,26 @@ class DocumentTests(unittest.TestCase):
             self.assertEqual(file.read_text(), "Original")
             self.assertFalse(list(sub.glob(".sumi-*")))
 
+    def test_source_map_tracks_unicode_markup_math_and_line_wraps(self):
+        from sumi.source_map import build_source_map
+        from sumi.editor import units
+
+        source = ('// 🌿 UTF-16 offsets\n#set page(width: 175pt, margin: 14pt)\n'
+                  '= First\n\n*Multiple words* here are long enough to wrap across lines.\n'
+                  '#pagebreak()\n= Second\n\n#table([文字], [#text("Price")])\n'
+                  '$alpha + x$')
+        positions = build_source_map(source, typst.compile(source.encode()))
+        for word, page in [("Multiple", 0), ("lines", 0), ("Second", 1), ("Price", 1), ("alpha", 1)]:
+            with self.subTest(word=word):
+                offset = units(source[:source.index(word)])
+                glyph = positions.at_source(offset)
+                self.assertEqual((glyph.offset, glyph.page), (offset, page))
+                self.assertEqual(positions.at_point(page, (glyph.left + glyph.right) / 2,
+                                                     (glyph.top + glyph.bottom) / 2).offset, offset)
+        self.assertIsNone(positions.at_point(0, 0, 0))
+        self.assertGreater(positions.at_source(units(source[:source.index("lines")])).top,
+                           positions.at_source(units(source[:source.index("Multiple")])).top)
+
     def test_table_cells_remain_literal_and_formatting_is_idempotent(self):
         source = table_source([["名前", "式"], ['] #"xx"', "$a\\b$\n次の行"]], True)
         formatter = Formatter()

@@ -31,7 +31,7 @@ def compiler_loop(pipe):
             return
         if request is None:
             return
-        seq, root, path, source = request
+        seq, root, path, source, map_source = request
         try:
             if path is None:
                 data = typst.compile(source.encode(), format="svg", font_paths=fonts)
@@ -39,6 +39,14 @@ def compiler_loop(pipe):
                     data = data[0]
             else:
                 data = compile_snapshot(root, path, source, fonts)
-            pipe.send((seq, data, ""))
+            source_map = None
+            sync_error = ""
+            if map_source:
+                try:
+                    from .source_map import build_source_map
+                    source_map = build_source_map(source, data)
+                except Exception as exc:
+                    sync_error = f"位置同期を利用できません: {exc}"
+            pipe.send((seq, data, sync_error, source_map))
         except Exception as exc:
-            pipe.send((seq, b"", getattr(exc, "diagnostic", str(exc))))
+            pipe.send((seq, b"", getattr(exc, "diagnostic", str(exc)), None))

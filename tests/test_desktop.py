@@ -85,6 +85,64 @@ class DesktopTests(unittest.TestCase):
         self.window.math(edit=True)
         self.assertIn("$frac(a, sqrt(c))$ end", self.editor.toPlainText())
 
+    def test_bidirectional_preview_sync_after_zoom_and_scroll(self):
+        from PySide6.QtCore import QPointF
+
+        self.window.prefs["live"] = False
+        phrase = "Repeated sentence on this page."
+        source = ("// 🌿 multi-page source\n= First page\n\n*" + phrase + "*\n\n#pagebreak()\n"
+                  "= Second page\n\n_" + phrase + "_")
+        self.editor.setPlainText(source)
+        self.window.compile()
+        view = self.window.view
+        self.wait(lambda: self.window.pdf.pageCount() == 2 and view.source_map is not None)
+        self.editor.setFocus()
+        for zoom in ("幅に合わせる", "ページ全体", "100%"):
+            with self.subTest(zoom=zoom):
+                self.window.set_zoom(zoom)
+                cur = self.editor.textCursor()
+                cur.movePosition(QTextCursor.Start)
+                self.editor.setTextCursor(cur)
+                self.assertEqual(view.marker.page, 0)
+                offset = units(source[:source.rindex(phrase)])
+                cur.setPosition(offset)
+                self.editor.setTextCursor(cur)
+                self.assertEqual((view.marker.page, view.marker.offset), (1, offset))
+                self.assertTrue(view.viewport().rect().contains(view.viewport_rect(view.marker).center().toPoint()))
+
+                # Get a different character from Qt's actual PDF selection API.
+                doc = self.window.pdf
+                index = doc.getAllText(1).text().index("sentence")
+                center = doc.getSelectionAtIndex(1, index, 1).boundingRectangle().center()
+                rect = view.page_layout()[1]
+                point_size = doc.pagePointSize(1)
+                hit = rect.topLeft() - view.scroll_offset() + QPointF(
+                    center.x() * rect.width() / point_size.width(),
+                    center.y() * rect.height() / point_size.height())
+                QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=hit.toPoint())
+                self.assertEqual(self.editor.textCursor().position(), units(source[:source.rindex("sentence")]))
+                self.assertTrue(self.editor.hasFocus())
+                QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=hit.toPoint() + QPointF(0, 22).toPoint())
+                self.assertEqual(self.editor.textCursor().position(), units(source[:source.rindex("sentence")]))
+
+        # The last successful PDF stays visible on error, but it must not move
+        # a cursor in a newer source snapshot. A subsequent compile restores sync.
+        self.editor.moveCursor(QTextCursor.End)
+        self.editor.insertPlainText("\n#unknown-command()")
+        self.assertIsNone(view.source_map)
+        self.window.compile()
+        self.wait(lambda: not self.window.error.isHidden())
+        pos = self.editor.textCursor().position()
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=hit.toPoint())
+        self.assertEqual(self.editor.textCursor().position(), pos)
+        self.window.prefs.update(live=True, delay=100)
+        self.editor.undo()
+        self.wait(lambda: view.source_map is not None)
+        self.assertEqual(view.marker.page, 1)
+        self.editor.insertPlainText("\n#pagebreak()\nThird page.")
+        self.wait(lambda: view.marker is not None and view.marker.page == 2)
+        self.assertTrue(view.viewport().rect().contains(view.viewport_rect(view.marker).center().toPoint()))
+
     def test_table_insert_and_current_snapshot_pdf_export(self):
         self.editor.moveCursor(QTextCursor.End)
         def cells():

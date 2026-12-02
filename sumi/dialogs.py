@@ -266,7 +266,7 @@ class EquationDialog(QDialog):
     def render(self):
         self.queue.submit(None, None, '#set page(width:auto, height:auto, margin:5pt)\n#set text(size:18pt)\n' + self.value())
 
-    def rendered(self, seq, svg, error):
+    def rendered(self, seq, svg, error, source_map):
         if svg:
             self.preview.load(svg)
             self.preview.renderer().setAspectRatioMode(Qt.KeepAspectRatio)

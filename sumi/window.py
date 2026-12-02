@@ -22,6 +22,7 @@ from .core import ASSETS, Formatter, atomic_write, install_highlighter, math_spa
 from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, ThemeDialog
 from .editor import Editor
 from .jobs import RenderQueue
+from .preview import PreviewView
 from .project import project_preferences
 from .tables import table_span
 
@@ -101,7 +102,7 @@ class Window(QMainWindow):
         self.pdf_buffer = None
         self.latest = None
         self.exports = {}
-        self.queue = RenderQueue(self)
+        self.queue = RenderQueue(self, map_source=True)
         self.queue.done.connect(self.rendered)
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self.compile)
@@ -233,7 +234,8 @@ class Window(QMainWindow):
         tool(h, "plus", "拡大", lambda: self.zoom(1.15))
         prev.addWidget(head)
         self.pdf = QPdfDocument(self)
-        self.view = QPdfView()
+        self.view = PreviewView()
+        self.view.sourceRequested.connect(self.jump_to_source)
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
         self.view.setDocumentMargins(QMargins(20, 18, 20, 18))
         self.view.setPageSpacing(12)
@@ -456,6 +458,7 @@ class Window(QMainWindow):
         if self.loading or not self.path:
             return
         self.latest = None
+        self.view.set_source_map(None)
         self.info.setText("編集中")
         self.save_state.setText("編集中")
         self.outline_timer.start()
@@ -550,6 +553,7 @@ class Window(QMainWindow):
 
     def clear_preview(self):
         self.latest = None
+        self.view.set_source_map(None)
         self.pdf.close()
         self.pdf_data = b""
         if self.pdf_buffer:
@@ -564,10 +568,10 @@ class Window(QMainWindow):
             self.info.setText("コンパイル中…")
             self.latest = self.queue.submit(str(self.root), str(self.path), self.editor.toPlainText())
 
-    def rendered(self, seq, data, error):
+    def rendered(self, seq, data, error, source_map):
         if seq != self.latest:
             return
-        if error:
+        if not data and error:
             self.info.setText("コンパイルエラー")
             self.error.setPlainText(error)
             self.error.show()
@@ -581,7 +585,10 @@ class Window(QMainWindow):
         self.pdf_buffer.open(QIODevice.ReadOnly)
         self.pdf.load(self.pdf_buffer)
         self.view.verticalScrollBar().setValue(scroll)
-        self.info.setText("✓  コンパイル完了")
+        if source_map is not None and len(source_map.pages) == self.pdf.pageCount():
+            self.view.set_source_map(source_map)
+        self.view.follow(self.editor.textCursor().position())
+        self.info.setText(error or "✓  コンパイル完了")
         self.pages.setText(f"{self.pdf.pageCount()} ページ   ")
 
     def export_pdf(self):
@@ -595,7 +602,7 @@ class Window(QMainWindow):
             return
         job = RenderQueue(self)
         self.exports[job] = Path(path)
-        def finish(seq, data, error):
+        def finish(seq, data, error, source_map):
             target = self.exports.pop(job)
             job.stop()
             job.deleteLater()
@@ -635,6 +642,15 @@ class Window(QMainWindow):
     def cursor_update(self):
         cur = self.editor.textCursor()
         self.position.setText(f"行 {cur.blockNumber()+1}   列 {cur.positionInBlock()+1}")
+        if not self.loading:
+            self.view.follow(cur.position())
+
+    def jump_to_source(self, position):
+        cur = self.editor.textCursor()
+        cur.setPosition(position)
+        self.editor.setTextCursor(cur)
+        self.editor.ensureCursorVisible()
+        self.editor.setFocus()
 
     def outline_update(self):
         self.outline.clear()
