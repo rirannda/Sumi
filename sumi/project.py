@@ -35,6 +35,7 @@ IMPORT = re.compile(r'#import\s+"([^"\n]+)"(?:\s+as\s+(' + IDENT + r'))?(?:[ \t]
 def completion_index(source, path, root):
     from .completion import local_signatures
 
+    root = root.resolve() if root else None
     names = set(DEFINITION.findall(source))
     signatures = local_signatures(source)
     for filename, alias, members in IMPORT.findall(source):

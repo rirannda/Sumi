@@ -66,7 +66,8 @@ class DocumentTests(unittest.TestCase):
             root = Path(tmp)
             (root / "lib.typ").write_text("#let badge(body, rounded: true) = body")
             source = '#import "lib.typ": badge as tag\n#let card(body, loud: false) = body\n'
-            _, signatures = completion_index(source, root / "main.typ", root)
+            (root / "sub").mkdir()
+            _, signatures = completion_index(source, root / "main.typ", root / "sub" / "..")
             def options(call):
                 pos = len(source) + call.index("|")
                 result = context_suggestions(source + call.replace("|", ""), pos, signatures)
