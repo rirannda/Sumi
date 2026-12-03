@@ -7,8 +7,12 @@ from typst_syntax import SyntaxKind as K
 
 
 def table_span(text, start, end):
-    """Return the innermost table containing this selection, in Python characters."""
-    if "table" not in text:
+    return call_span("table", text, start, end)
+
+
+def call_span(name, text, start, end):
+    """Return the innermost named call containing this selection, in Python characters."""
+    if name not in text:
         return None
     if start < end:
         selection = text[start:end]
@@ -24,7 +28,7 @@ def table_span(text, start, end):
         node, offset = pending.pop()
         children = node.children()
         if (node.kind() == K.FUNC_CALL and children[0].kind() == K.IDENT
-                and children[0].text() == "table" and not node.is_erroneous()):
+                and children[0].text() == name and not node.is_erroneous()):
             begin = offset - int(offset > 0 and data[offset - 1:offset] == b"#")
             stop = offset + len(node)
             if begin <= left < stop and right <= stop:

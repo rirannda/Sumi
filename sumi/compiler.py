@@ -36,6 +36,8 @@ def compiler_loop(pipe):
             if path is None:
                 data = typst.compile(source.encode(), format="svg", font_paths=fonts)
                 if isinstance(data, list):
+                    if root == "sketch-label" and len(data) != 1:
+                        raise ValueError("テキストボックスに改ページは使用できません。")
                     data = data[0]
             else:
                 data = compile_snapshot(root, path, source, fonts)

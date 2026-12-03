@@ -18,7 +18,11 @@ def project_preferences(root, defaults):
         return {}, [str(exc)]
     valid, invalid = {}, []
     for key, value in values.items():
-        if (key not in defaults or type(value) is not type(defaults[key])
+        if key == "sketch":
+            from .sketch.preferences import validate_preferences
+            valid[key], errors = validate_preferences(value)
+            invalid.extend(errors)
+        elif (key not in defaults or type(value) is not type(defaults[key])
                 or key in RANGES and not RANGES[key][0] <= value <= RANGES[key][1]
                 or key in CHOICES and value not in CHOICES[key]):
             invalid.append(key)

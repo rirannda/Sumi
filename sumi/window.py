@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog,
     QFileIconProvider, QFileSystemModel, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPlainTextEdit, QPushButton,
+    QListWidgetItem, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPlainTextEdit, QPushButton,
     QSplitter, QToolButton, QTreeView, QVBoxLayout, QWidget)
 
 from .core import ASSETS, Formatter, atomic_write, install_highlighter, math_span, new_source
@@ -26,6 +27,17 @@ from .preview import PreviewView
 from .style import CANVAS, PAPERS
 from .project import project_preferences
 from .tables import table_span
+from .sketch.dialog import SketchDialog
+from .sketch.preferences import Preferences
+from .sketch.storage import image_target
+
+
+def note_filename(directory, day=None):
+    prefix = (day or date.today()).isoformat()
+    index = 1
+    while (directory / f"{prefix}-{index:02d}.typ").exists():
+        index += 1
+    return f"{prefix}-{index:02d}.typ"
 
 
 def icon(name):
@@ -165,6 +177,7 @@ class Window(QMainWindow):
         tool(bar, "sigma", "数式エディター", self.math, "数式")
         tool(bar, "table-2", "表を作成", self.table, "表")
         tool(bar, "image", "画像を挿入", self.image_file, "画像")
+        tool(bar, "pencil", "手書き図を挿入", self.sketch, "手書き")
         bar.addStretch()
         tool(bar, "play", "コンパイル (F5)", self.compile, "コンパイル")
         divider(bar)
@@ -223,6 +236,8 @@ class Window(QMainWindow):
         self.editor.cursorPositionChanged.connect(self.cursor_update)
         self.editor.imagePasted.connect(self.paste_image)
         self.editor.editMath.connect(lambda: self.math(edit=True))
+        self.editor.editSketch.connect(lambda: self.sketch(edit=True))
+        self.editor.sketch_target = self.sketch_target
         self.editor.editTable.connect(lambda: self.table(edit=True))
         self.editor.lostFocus.connect(self.blur_save)
         self.preview_pane, prev = pane("preview")
@@ -278,7 +293,7 @@ class Window(QMainWindow):
                    ("環境設定…", "Ctrl+,", self.preferences)],
             "挿入": [("見出し", "", self.heading), ("太字", "Ctrl+B", lambda: self.wrap("*")),
                    ("斜体", "Ctrl+I", lambda: self.wrap("_")), ("数式…", "Alt+M", self.math),
-                   ("表…", "Alt+T", self.table), ("画像…", "", self.image_file)],
+                   ("表…", "Alt+T", self.table), ("画像…", "", self.image_file), ("手書き図…", "Alt+D", self.sketch)],
             "表示": [("エクスプローラー", "Ctrl+Shift+B", self.toggle_side),
                    ("プレビュー", "Ctrl+Shift+P", lambda: self.preview_pane.setVisible(self.preview_pane.isHidden())),
                    ("幅に合わせる", "", lambda: self.set_zoom("幅に合わせる")), ("ページ全体", "", lambda: self.set_zoom("ページ全体"))],
@@ -287,6 +302,8 @@ class Window(QMainWindow):
             menu = self.menu.addMenu(name)
             for title, shortcut, fn in entries:
                 action = QAction(title, self)
+                if fn == self.sketch:
+                    self.sketch_action = action
                 if shortcut:
                     action.setShortcut(QKeySequence(shortcut))
                 action.triggered.connect(lambda checked=False, callback=fn: callback())
@@ -436,7 +453,23 @@ class Window(QMainWindow):
         template = QCheckBox("プロジェクトの文書テンプレートを使う")
         template.setChecked((self.root / "template.typ").is_file())
         layout.addWidget(template, layout.rowCount(), 0, 1, layout.columnCount())
-        if not dialog.exec():
+        sketch_prefs = self.sketch_preferences()
+        note = QCheckBox("ノートモード")
+        layout.addWidget(note, layout.rowCount(), 0, 1, layout.columnCount())
+        filename = dialog.findChild(QLineEdit, "fileNameEdit")
+        suggested = ""
+        def suggest(*_):
+            nonlocal suggested
+            if filename.text() and filename.text() != suggested:
+                return
+            suggested = note_filename(Path(dialog.directory().absolutePath())) if note.isChecked() else ""
+            filename.setText(suggested)
+        note.toggled.connect(suggest)
+        dialog.directoryEntered.connect(suggest)
+        note.setChecked(sketch_prefs.values["note_mode"])
+        accepted = dialog.exec()
+        sketch_prefs.set("note_mode", note.isChecked())
+        if not accepted:
             return
         if not self.leave():
             return
@@ -725,8 +758,44 @@ class Window(QMainWindow):
                 self.editor.setFocus()
             dialog.deleteLater()
 
-    def image_path(self, path):
+    def sketch_preferences(self):
+        return Preferences(self.settings, self.overrides.get("sketch", {}))
+
+    def sketch_target(self):
+        from .editor import char_index
+        text, cursor = self.editor.toPlainText(), self.editor.textCursor()
+        return image_target(text, char_index(text,cursor.selectionStart()), char_index(text,cursor.selectionEnd()),
+                            self.path, self.root)
+
+    def sketch(self, edit=False):
+        if not self.path:
+            return
+        cursor = QTextCursor(self.editor.textCursor())
+        with self.edit_transaction():
+            try:
+                target = self.sketch_target() if edit else None
+                if edit and target is None:
+                    return
+                prefs = self.sketch_preferences()
+                dialog = SketchDialog(self.path, target, prefs, self)
+                try:
+                    if dialog.exec() and dialog.saved_path:
+                        if edit:
+                            self.compile()
+                        else:
+                            self.image_path(dialog.saved_path, cursor)
+                    self.sketch_action.setShortcut(prefs.values["shortcuts"]["open"])
+                finally:
+                    dialog.deleteLater()
+            except (OSError, ValueError) as exc:
+                self.message(exc)
+            finally:
+                self.editor.setFocus()
+
+    def image_path(self, path, cursor=None):
         relative = os.path.relpath(path, self.path.parent).replace(os.sep, "/")
+        if cursor is not None:
+            self.editor.setTextCursor(cursor)
         self.editor.insertPlainText(f'#image({json.dumps(relative, ensure_ascii=False)}, width: 80%)')
         self.editor.setFocus()
 
@@ -796,6 +865,7 @@ class Window(QMainWindow):
 
     def apply_prefs(self):
         p = self.prefs
+        self.sketch_action.setShortcut(self.sketch_preferences().values["shortcuts"]["open"])
         self.editor.setFont(QFont(p["font"], p["size"]))
         self.editor.setTabStopDistance(self.editor.fontMetrics().horizontalAdvance(" ") * p["tab"])
         self.editor.numbers, self.editor.tab_spaces = p["numbers"], p["tab"]

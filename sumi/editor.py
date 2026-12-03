@@ -125,6 +125,8 @@ class Editor(QPlainTextEdit):
     imagePasted = Signal(object)
     editMath = Signal()
     editTable = Signal()
+    editSketch = Signal()
+    sketch_target = None
     lostFocus = Signal()
 
     def __init__(self):
@@ -381,6 +383,15 @@ class Editor(QPlainTextEdit):
             menu.addSeparator()
             action = menu.addAction("表を GUI で編集…")
             action.triggered.connect(self.editTable.emit)
+        if self.sketch_target:
+            from .sketch.storage import read_pair
+            try:
+                target = self.sketch_target()
+                if target and read_pair(target):
+                    menu.addSeparator()
+                    menu.addAction("手書き図を再編集…", self.editSketch.emit)
+            except (OSError, ValueError):
+                pass
         menu.exec(event.globalPos())
         menu.deleteLater()
 
