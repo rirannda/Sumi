@@ -150,6 +150,7 @@ def image_target(text, start, end, source, root):
     if literal is None or literal.kind() != K.STR:
         return None
     name = syntax.ast.cast_node(literal).get()
+    root = root.resolve()
     path = (root / name[1:] if name.startswith("/") else source.parent / name).resolve()
     if (
         path.is_relative_to(root)

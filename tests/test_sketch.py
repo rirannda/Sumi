@@ -186,7 +186,8 @@ class SketchTests(unittest.TestCase):
         self.assertEqual(read_pair(path)[0]["objects"], changed["objects"])
         source = f'日本語 #figure(image("{path.name}", width: 53%))'
         self.assertEqual(
-            image_target(source, source.index("width"), source.index("width"), self.path, self.root), path
+            image_target(source, source.index("width"), source.index("width"), self.path, self.root),
+            path.resolve(),
         )
         self.assertIsNone(image_target("// " + source, 12, 12, self.path, self.root))
         self.assertIsNone(image_target(source.replace(path.name, "other.svg"), 9, 9, self.path, self.root))
@@ -263,11 +264,16 @@ class SketchTests(unittest.TestCase):
         _, revision = read_pair(path)
         changed = dict(doc, objects=stencil("二重結合"))
         output = export_svg(changed, d.labels)
+
         def interrupted(dest, data):
             if dest == path:
                 raise KeyboardInterrupt
             atomic_write(dest, data)
-        with patch("sumi.sketch.storage.atomic_write", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+
+        with (
+            patch("sumi.sketch.storage.atomic_write", side_effect=interrupted),
+            self.assertRaises(KeyboardInterrupt),
+        ):
             save_pair(path, changed, output, revision)
         self.assertTrue(path.with_suffix(".transaction").is_file())
         self.assertEqual(read_pair(path)[1], revision)
@@ -280,6 +286,7 @@ class SketchTests(unittest.TestCase):
         self.addCleanup(window.close)
         (self.root / "template.typ").write_text("授業", encoding="utf-8")
         seen = []
+
         def choose():
             dialog = self.app.activeModalWidget()
             note = next(b for b in dialog.findChildren(QCheckBox) if b.text() == "ノートモード")
@@ -291,6 +298,7 @@ class SketchTests(unittest.TestCase):
             note.setChecked(True)
             seen.append(field.text())
             dialog.accept()
+
         QTimer.singleShot(40, choose)
         window.new_file()
         self.assertEqual(seen, [note_filename(self.root), "物理.typ"])

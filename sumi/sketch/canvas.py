@@ -82,6 +82,7 @@ class Canvas(QWidget):
         self.scale = 1.0
         self.pan = QPointF(12, 12)
         self.gesture = None
+        self.tablet_device = None
         self.poly = []
         self.overlay = None
         self.transient = None
@@ -170,6 +171,7 @@ class Canvas(QWidget):
         )
 
     def cancel_gesture(self):
+        self.end_tablet_contact()
         self.gesture = self.transient = None
         self.poly = []
         self.drag = QPointF()
@@ -188,8 +190,8 @@ class Canvas(QWidget):
         r = sheet.intersected(visible)
         step = c["spacing"]
         if c["guides"] and step * self.scale >= 4 and c["background"] != "無地":
-            xs = range(floor(r.left() / step), ceil(r.right() / step) + 1)
-            ys = range(floor(r.top() / step), ceil(r.bottom() / step) + 1)
+            xs = range(ceil(r.left() / step), floor(r.right() / step) + 1)
+            ys = range(ceil(r.top() / step), floor(r.bottom() / step) + 1)
             p.setPen(QPen(QColor("#d5ded5"), 0))
             if c["background"] == "ドット方眼":
                 for x in xs:
@@ -225,7 +227,7 @@ class Canvas(QWidget):
                     p.drawText(self.labels.bounds(o), Qt.AlignLeft, o["source"][:30] or "テキスト")
             else:
                 p.fillPath(self.path(o), QColor(o["style"]["color"]))
-            if o["id"] in self.selected:
+            if self.tool in ("select", "lasso") and o["id"] in self.selected:
                 p.setOpacity(1)
                 p.setBrush(Qt.NoBrush)
                 p.setPen(QPen(QColor("#378366"), 0, Qt.DashLine))
@@ -433,14 +435,36 @@ class Canvas(QWidget):
             if o and o["kind"] == "text":
                 self.editText.emit(o, pos)
 
+    def end_tablet_contact(self):
+        if self.tablet_device is not None:
+            QApplication.instance().removeEventFilter(self)
+            self.tablet_device = None
+
+    def eventFilter(self, watched, event):
+        # Some Wayland compositors deliver tip-up and proximity-out in the same
+        # frame. Qt can then deliver only the application-wide proximity event.
+        if (
+            event.type() == QEvent.TabletLeaveProximity
+            and self.tablet_device is not None
+            and event.pointingDevice() == self.tablet_device
+        ):
+            self.end_tablet_contact()
+            if self.gesture:
+                self.release(self.view_transform().map(self.last), 0, event.timestamp(), event.modifiers())
+        return super().eventFilter(watched, event)
+
     def tabletEvent(self, e):
         typ = e.type()
         pressure = e.pressure() if e.pointingDevice().hasCapability(QInputDevice.Capability.Pressure) else 1.0
         if typ == QEvent.TabletPress:
             self.press(e.position(), pressure, e.timestamp(), Qt.LeftButton, e.modifiers())
+            if self.gesture:
+                self.tablet_device = e.pointingDevice()
+                QApplication.instance().installEventFilter(self)
         elif typ == QEvent.TabletMove and self.gesture:
             self.move(e.position(), pressure, e.timestamp(), e.modifiers())
         elif typ == QEvent.TabletRelease:
+            self.end_tablet_contact()
             self.release(e.position(), pressure, e.timestamp(), e.modifiers())
         e.accept()
 

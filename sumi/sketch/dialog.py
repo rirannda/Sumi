@@ -31,7 +31,7 @@ from ..core import atomic_write, math_span
 from ..dialogs import EquationDialog
 from ..editor import Editor
 from .canvas import Canvas
-from .document import BACKGROUNDS, DEFAULT_TEXT, item, new_document, validate
+from .document import BACKGROUNDS, DEFAULT_TEXT, SHAPES, item, new_document, validate
 from .geometry import outline
 from .mapping import Mapping
 from .preferences import ACTIONS, OPTIONS, RANGES, TOOLS
@@ -241,7 +241,10 @@ class SketchDialog(QDialog):
         self.form.addRow("ペンプリセット", self.presets)
         self.update_presets()
         self.presets.activated.connect(self.use_preset)
-        button(side, "現在の色・線幅を登録", self.add_preset)
+        self.register_preset = QPushButton("現在の色・線幅を登録")
+        self.register_preset.setAutoDefault(False)
+        self.register_preset.clicked.connect(self.add_preset)
+        self.form.addRow(self.register_preset)
         self.select_field("erase_mode", "消去方式", OPTIONS["erase_mode"])
         self.numeric("eraser_size", "消しゴム径")
         self.check("grid_snap", "方眼にスナップ")
@@ -327,6 +330,29 @@ class SketchDialog(QDialog):
     def selection(self):
         selected = self.canvas.chosen() if self.canvas.tool in ("select", "lasso") else []
         obj = self.edited or (selected[0] if selected else None)
+        tool = self.canvas.tool
+        kinds = {o["kind"] for o in selected}
+        pen = tool == "pen" or "stroke" in kinds
+        text = self.edited is not None or tool == "text" or "text" in kinds
+        lines = pen or tool in (*SHAPES, "template") or bool(kinds - {"text"})
+        self.form.setRowVisible(self.color, text or lines)
+        self.form.setRowVisible(self.presets, pen)
+        self.form.setRowVisible(self.register_preset, pen)
+        for key, visible in {
+            "width": lines,
+            "opacity": text or lines,
+            "pressure": pen,
+            "smoothing": pen,
+            "eraser_size": tool == "eraser",
+            "erase_mode": tool == "eraser",
+            "square": tool == "rectangle",
+            "angle": tool in SHAPES,
+            "angle_snap": tool in SHAPES,
+            "grid_snap": tool in (*SHAPES, "template"),
+            **dict.fromkeys(DEFAULT_TEXT, text),
+            "aspect": self.mapping.enabled,
+        }.items():
+            self.form.setRowVisible(self.fields[key], visible)
         canvas = self.canvas.doc["canvas"]
         for k, field in [
             ("canvas_width", "width"),

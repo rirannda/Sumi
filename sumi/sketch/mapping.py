@@ -5,6 +5,7 @@ import multiprocessing as mp
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -13,26 +14,48 @@ from PySide6.QtCore import QObject, QPoint, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 
+def ipc_socket():
+    return (
+        Path(os.getenv("XDG_RUNTIME_DIR", ""))
+        / "hypr"
+        / os.getenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+        / ".socket.sock"
+    )
+
+
 def available():
     return (
         sys.platform.startswith("linux")
         and bool(os.getenv("HYPRLAND_INSTANCE_SIGNATURE"))
-        and bool(shutil.which("hyprctl"))
+        and (ipc_socket().is_socket() or bool(shutil.which("hyprctl")))
     )
 
 
 def hypr(*args, json_result=True):
-    result = subprocess.run(
-        ["hyprctl", *(["-j"] if json_result else []), *args],
-        capture_output=True,
-        text=True,
-        timeout=2,
-        check=True,
-    )
+    path = ipc_socket()
+    if path.is_socket():
+        # hyprctl uses the same request socket. Polling it directly avoids starting
+        # multiple CLI processes per frame of a window move or resize.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(3)
+            connection.connect(str(path))
+            request = ("j/" if json_result else "/") + " ".join(args)
+            connection.sendall(request.encode())
+            with connection.makefile("rb") as stream:
+                reply = stream.read().decode()
+    else:
+        result = subprocess.run(
+            ["hyprctl", *(["-j"] if json_result else []), *args],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=True,
+        )
+        reply = result.stdout
     if json_result:
-        return json.loads(result.stdout)
-    if result.stdout.strip().lower() != "ok":
-        raise ValueError(result.stdout.strip() or "Hyprland が変更を拒否しました。")
+        return json.loads(reply)
+    if reply.strip().lower() != "ok":
+        raise ValueError(reply.strip() or "Hyprland が変更を拒否しました。")
 
 
 def canvas_region(window, geometry, aspect):
@@ -190,14 +213,7 @@ def watch(pipe, pid, title):
             try:
                 backend.restore()
             except ValueError:
-                if not available() or not os.path.exists(
-                    os.path.join(
-                        os.getenv("XDG_RUNTIME_DIR", ""),
-                        "hypr",
-                        os.getenv("HYPRLAND_INSTANCE_SIGNATURE", ""),
-                        ".socket.sock",
-                    )
-                ):
+                if not ipc_socket().is_socket():
                     break
                 time.sleep(0.3)
         if lock:

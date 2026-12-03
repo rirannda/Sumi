@@ -112,7 +112,7 @@ def verify():
                 if termination == "close":
                     mouse.write(e.EV_REL, e.REL_X, 1)
                     mouse.syn()
-                    time.sleep(.2)
+                    time.sleep(0.2)
                     tablet.write(e.EV_KEY, e.BTN_TOOL_PEN, 1)
                     tablet.write(e.EV_ABS, e.ABS_X, 8000)
                     tablet.write(e.EV_ABS, e.ABS_Y, 5000)
