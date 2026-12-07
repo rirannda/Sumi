@@ -83,6 +83,7 @@ class Canvas(QWidget):
         self.pan = QPointF(12, 12)
         self.gesture = None
         self.tablet_device = None
+        self.mouse_button = Qt.NoButton
         self.poly = []
         self.overlay = None
         self.transient = None
@@ -413,13 +414,24 @@ class Canvas(QWidget):
         self.gestureEnded.emit()
 
     def mousePressEvent(self, e):
-        self.press(e.position(), 1, e.timestamp(), e.button(), e.modifiers())
+        if e.button() == Qt.RightButton and not self.gesture and self.poly:
+            self.cancel_gesture()
+        if (
+            self.tablet_device is None
+            and self.mouse_button == Qt.NoButton
+            and e.button() in (Qt.LeftButton, Qt.MiddleButton)
+        ):
+            self.mouse_button = e.button()
+            self.press(e.position(), 1, e.timestamp(), e.button(), e.modifiers())
 
     def mouseMoveEvent(self, e):
-        self.move(e.position(), 1, e.timestamp(), e.modifiers())
+        if self.tablet_device is None:
+            self.move(e.position(), 1, e.timestamp(), e.modifiers())
 
     def mouseReleaseEvent(self, e):
-        self.release(e.position(), 1, e.timestamp(), e.modifiers())
+        if e.button() == self.mouse_button:
+            self.mouse_button = Qt.NoButton
+            self.release(e.position(), 1, e.timestamp(), e.modifiers())
 
     def finish_poly(self):
         if len(self.poly) >= 2:
@@ -427,6 +439,8 @@ class Canvas(QWidget):
         self.cancel_gesture()
 
     def mouseDoubleClickEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
         if self.tool == "polyline":
             self.finish_poly()
         else:
@@ -456,14 +470,18 @@ class Canvas(QWidget):
     def tabletEvent(self, e):
         typ = e.type()
         pressure = e.pressure() if e.pointingDevice().hasCapability(QInputDevice.Capability.Pressure) else 1.0
-        if typ == QEvent.TabletPress:
+        if typ == QEvent.TabletPress and e.button() == Qt.LeftButton and e.buttons() & Qt.LeftButton:
             self.press(e.position(), pressure, e.timestamp(), Qt.LeftButton, e.modifiers())
             if self.gesture:
                 self.tablet_device = e.pointingDevice()
                 QApplication.instance().installEventFilter(self)
-        elif typ == QEvent.TabletMove and self.gesture:
+        elif typ == QEvent.TabletMove and self.gesture and self.tablet_device == e.pointingDevice():
             self.move(e.position(), pressure, e.timestamp(), e.modifiers())
-        elif typ == QEvent.TabletRelease:
+        elif (
+            typ == QEvent.TabletRelease
+            and e.button() == Qt.LeftButton
+            and self.tablet_device == e.pointingDevice()
+        ):
             self.end_tablet_contact()
             self.release(e.position(), pressure, e.timestamp(), e.modifiers())
         e.accept()

@@ -26,6 +26,7 @@ def client(folder):
     from PySide6.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout
     from sumi.sketch.canvas import Canvas
     from sumi.sketch.document import new_document
+    from sumi.sketch.pen_buttons import PenButtons
     from sumi.sketch.preferences import DEFAULTS
 
     app = QApplication([])
@@ -36,6 +37,13 @@ def client(folder):
     layout.addWidget(QLabel("Toolbar"))
     canvas = Canvas(new_document(), None, DEFAULTS.copy())
     layout.addWidget(canvas)
+    clicks = []
+
+    def record(name):
+        clicks.append(name)
+        (folder / "buttons").write_text(json.dumps(clicks))
+
+    PenButtons(canvas, lambda name: lambda: record(name))
     mapping = Mapping(dialog, canvas)
     mapping.changed.connect(lambda error: print(error, flush=True) if error else None)
     canvas.changed.connect(lambda: (folder / "stroke").write_text(json.dumps(canvas.objects)))
@@ -82,7 +90,7 @@ def verify():
         (code, AbsInfo(0, 0, limit, 0, 0, res))
         for code, limit, res in ((e.ABS_X, 16000, 100), (e.ABS_Y, 10000, 100), (e.ABS_PRESSURE, 1023, 0))
     ]
-    device = {e.EV_KEY: [e.BTN_TOOL_PEN, e.BTN_TOUCH, e.BTN_STYLUS], e.EV_ABS: axes}
+    device = {e.EV_KEY: [e.BTN_TOOL_PEN, e.BTN_TOUCH, e.BTN_STYLUS, e.BTN_STYLUS2], e.EV_ABS: axes}
     with (
         UInput(device, name="Sumi Virtual Pen", vendor=0x1234, product=0x1234) as tablet,
         UInput({e.EV_REL: [e.REL_X, e.REL_Y], e.EV_KEY: [e.BTN_LEFT]}, name="Sumi Test Mouse") as mouse,
@@ -118,6 +126,22 @@ def verify():
                     tablet.write(e.EV_ABS, e.ABS_Y, 5000)
                     tablet.syn()
                     time.sleep(0.2)
+                    # Linux Artist Mode emits BTN_STYLUS2 for Button 1 and BTN_STYLUS for Button 2.
+                    for button in (e.BTN_STYLUS2, e.BTN_STYLUS):
+                        tablet.write(e.EV_KEY, button, 1)
+                        tablet.syn()
+                        time.sleep(0.08)
+                        tablet.write(e.EV_KEY, button, 0)
+                        tablet.syn()
+                        time.sleep(0.08)
+                    wait(
+                        lambda: (
+                            (folder / "buttons").exists()
+                            and json.loads((folder / "buttons").read_text()) == ["Button1", "Button2"]
+                        ),
+                        "Artist Mode side-button events were not received once each",
+                    )
+                    assert not (folder / "stroke").exists(), "Barrel button drew an unintended stroke"
                     tablet.write(e.EV_KEY, e.BTN_TOUCH, 1)
                     tablet.write(e.EV_ABS, e.ABS_PRESSURE, 250)
                     tablet.syn()
@@ -143,7 +167,10 @@ def verify():
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-    print("PASS: virtual tablet pressure, canvas mapping, resize, close, and crash recovery", flush=True)
+    print(
+        "PASS: pen side buttons, virtual tablet pressure, canvas mapping, resize, close, and crash recovery",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ from .canvas import Canvas
 from .document import BACKGROUNDS, DEFAULT_TEXT, SHAPES, item, new_document, validate
 from .geometry import outline
 from .mapping import Mapping
+from .pen_buttons import BUTTON_NAMES, PenButtons
 from .preferences import ACTIONS, OPTIONS, RANGES, TOOLS
 from .render import Labels, export_svg
 from .storage import draft_path, encoded, read_pair, save_pair
@@ -150,6 +151,8 @@ class SketchDialog(QDialog):
         self.fields = {}
         self.build()
         self.bind_keys()
+        self.canvas_buttons = PenButtons(self.canvas, lambda name: self.pen_action(name, False))
+        self.text_buttons = PenButtons(self.editor.viewport(), lambda name: self.pen_action(name, True))
         self.canvas.changed.connect(self.modified)
         self.canvas.selectionChanged.connect(self.selection)
         self.canvas.editText.connect(self.edit_label)
@@ -496,6 +499,14 @@ class SketchDialog(QDialog):
             target.addAction(action)
             self.actions_by_key[key] = action
 
+    def pen_action(self, name, text):
+        for key, action in self.actions_by_key.items():
+            if (key in ("text_commit", "text_cancel")) == text and self.prefs["pen_buttons"][key] == name:
+                if not action.isEnabled() or (text and self.editor.preedit):
+                    return lambda: None
+                return action.trigger
+        return None
+
     def gesture_keys(self):
         for action in self.actions_by_key.values():
             action.setEnabled(not self.canvas.gesture)
@@ -510,17 +521,32 @@ class SketchDialog(QDialog):
         body = QWidget()
         scroll.setWidget(body)
         form = QFormLayout(body)
+        outer.insertWidget(0, QLabel("ペンボタン欄でボタンを押すか、一覧から選択してください。"))
         fields = {}
+        pen_fields = {}
         for key, title in ACTIONS.items():
             field = QKeySequenceEdit(QKeySequence(self.prefs["shortcuts"][key]))
             field.setEnabled(key not in self.settings.overrides.get("shortcuts", {}))
-            form.addRow(title, field)
+            row = QHBoxLayout()
+            row.addWidget(field, 1)
+            pen = QComboBox()
+            pen.setAccessibleName(title + "のペンボタン")
+            pen.addItem("未割り当て", "")
+            for button_name in BUTTON_NAMES.values():
+                pen.addItem(button_name.replace("Button", "Button "), button_name)
+            pen.setCurrentIndex(pen.findData(self.prefs["pen_buttons"][key]))
+            pen.setEnabled(key not in self.settings.overrides.get("pen_buttons", {}))
+            PenButtons(pen, lambda name, w=pen: lambda: w.setCurrentIndex(w.findData(name)))
+            row.addWidget(pen)
+            form.addRow(title, row)
             fields[key] = field
+            pen_fields[key] = pen
         box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         outer.addWidget(box)
 
         def save():
             result = {k: f.keySequence().toString() for k, f in fields.items()}
+            buttons = {k: f.currentData() for k, f in pen_fields.items()}
             parent = self.parentWidget()
             occupied = (
                 {
@@ -536,16 +562,21 @@ class SketchDialog(QDialog):
                 set(ACTIONS) - {"open", "text_commit", "text_cancel"},
             ):
                 used = [result[k] for k in scope if result[k]]
+                used_buttons = [buttons[k] for k in scope if buttons[k]]
+                if len(set(used_buttons)) != len(used_buttons):
+                    QMessageBox.warning(dialog, "ペンボタン", "同じ操作範囲でペンボタンが重複しています。")
+                    return
                 if len(set(used)) != len(used) or result["open"] in occupied:
                     QMessageBox.warning(dialog, "ショートカット", "同じ操作範囲でキーが重複しています。")
                     return
             self.settings.set("shortcuts", result)
+            self.settings.set("pen_buttons", buttons)
             self.bind_keys()
             dialog.accept()
 
         box.accepted.connect(save)
         box.rejected.connect(dialog.reject)
-        dialog.resize(460, 530)
+        dialog.resize(590, 530)
         dialog.exec()
 
     def edit_label(self, original, pos):

@@ -11,10 +11,17 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import typst
-from PySide6.QtCore import QPointF, QSettings, Qt, QTimer
-from PySide6.QtGui import QInputMethodEvent, QTextCursor, QTransform
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QTimer
+from PySide6.QtGui import (
+    QInputDevice,
+    QInputMethodEvent,
+    QPointingDevice,
+    QTabletEvent,
+    QTextCursor,
+    QTransform,
+)
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLineEdit, QMessageBox
 
 from sumi.core import atomic_write
 from sumi.sketch.canvas import split_stroke
@@ -236,6 +243,118 @@ class SketchTests(unittest.TestCase):
         self.assertEqual(window.editor.toPlainText(), src)
         self.assertNotEqual(path.read_bytes(), old)
         window.editor.document().setModified(False)
+
+    def stylus(self):
+        return QPointingDevice(
+            "virtual pen",
+            123,
+            QInputDevice.DeviceType.Stylus,
+            QPointingDevice.PointerType.Pen,
+            QInputDevice.Capability.Pressure,
+            1,
+            3,
+        )
+
+    def tablet(self, target, device, kind, button, buttons, pressure=0):
+        pos = QPointF(32, 35)
+        event = QTabletEvent(
+            kind,
+            device,
+            pos,
+            target.mapToGlobal(pos),
+            pressure,
+            0,
+            0,
+            0,
+            0,
+            0,
+            Qt.NoModifier,
+            button,
+            buttons,
+        )
+        QApplication.sendEvent(target, event)
+        self.app.processEvents()
+
+    def test_artist_buttons_preserve_keyboard_and_pressure_strokes(self):
+        d = self.dialog()
+        dev = self.stylus()
+
+        def assign():
+            settings = self.app.activeModalWidget()
+            pen = next(
+                w for w in settings.findChildren(QComboBox) if w.accessibleName() == "消しゴムのペンボタン"
+            )
+            self.tablet(pen, dev, QEvent.TabletPress, Qt.RightButton, Qt.RightButton)
+            self.tablet(pen, dev, QEvent.TabletRelease, Qt.RightButton, Qt.NoButton)
+            from PySide6.QtWidgets import QDialogButtonBox
+
+            settings.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+
+        QTimer.singleShot(0, assign)
+        d.configure_keys()
+        stored = Preferences(self.settings, {}).values
+        self.assertEqual(stored["pen_buttons"]["eraser"], "Button1")
+        self.assertEqual(stored["shortcuts"]["eraser"], "E")
+        c = d.canvas
+        self.tablet(c, dev, QEvent.TabletPress, Qt.RightButton, Qt.RightButton)
+        self.tablet(c, dev, QEvent.TabletRelease, Qt.RightButton, Qt.NoButton)
+        self.assertEqual(c.tool, "eraser")
+        self.assertEqual(c.objects, [])
+        d.choose("pen")
+        self.tablet(c, dev, QEvent.TabletPress, Qt.LeftButton, Qt.LeftButton, 0.4)
+        for side in (Qt.RightButton, Qt.MiddleButton):
+            self.tablet(c, dev, QEvent.TabletPress, side, Qt.LeftButton | side, 0.6)
+            self.tablet(c, dev, QEvent.TabletRelease, side, Qt.LeftButton, 0.6)
+            self.assertEqual((c.tool, c.gesture, c.objects), ("pen", "ink", []))
+        self.tablet(c, dev, QEvent.TabletRelease, Qt.LeftButton, Qt.NoButton)
+        self.assertEqual(len(c.objects), 1)
+        self.assertEqual(c.objects[0]["points"][0][2], 0.4)
+
+    def test_windows_mouse_output_uses_assigned_scope_only(self):
+        self.prefs.set("pen_buttons", {"zoom_in": "Button1", "text_commit": "Button1"})
+        d = self.dialog()
+        d.canvas_buttons.mouse_output = True
+        d.text_buttons.mouse_output = True
+        scale = d.canvas.scale
+        QTest.mouseClick(d.canvas, Qt.RightButton)
+        self.app.processEvents()
+        self.assertAlmostEqual(d.canvas.scale, scale * 1.25)
+        QTest.mousePress(d.canvas, Qt.MiddleButton)
+        self.assertEqual(d.canvas.gesture, "pan")
+        QTest.mouseRelease(d.canvas, Qt.MiddleButton)
+        d.edit_label(None, QPointF(20, 20))
+        d.editor.setPlainText("x")
+        QTest.mouseClick(d.editor.viewport(), Qt.RightButton)
+        self.app.processEvents()
+        self.assertIsNone(d.edited)
+        self.assertTrue(d.isVisible())
+        self.assertAlmostEqual(d.canvas.scale, scale * 1.25)
+
+    def test_project_button_override_validation_and_editor_open(self):
+        self.prefs.set("pen_buttons", {"open": "Button2", "undo": "Button1"})
+        valid, errors = validate_preferences({"pen_buttons": {"open": "Button1", "copy": "Button7"}})
+        self.assertEqual(errors, ["sketch.pen_buttons.copy"])
+        prefs = Preferences(self.settings, valid)
+        self.assertEqual(prefs.values["pen_buttons"]["undo"], "Button1")
+        prefs.set("pen_buttons", prefs.values["pen_buttons"])
+        self.assertEqual(Preferences(self.settings, {}).values["pen_buttons"]["open"], "Button2")
+        with patch("sumi.window.QSettings", return_value=self.settings):
+            window = Window(self.path)
+        self.addCleanup(window.close)
+        window.show()
+        opened = []
+
+        def cancel():
+            modal = self.app.activeModalWidget()
+            if isinstance(modal, SketchDialog):
+                opened.append(modal)
+                modal.reject()
+
+        QTimer.singleShot(50, cancel)
+        self.tablet(
+            window.editor.viewport(), self.stylus(), QEvent.TabletPress, Qt.MiddleButton, Qt.MiddleButton
+        )
+        self.assertEqual(len(opened), 1)
 
     def test_latest_label_wins_and_deleted_label_is_forgotten(self):
         labels = Labels(None)

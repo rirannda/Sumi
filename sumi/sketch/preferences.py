@@ -5,6 +5,7 @@ import re
 
 from PySide6.QtGui import QKeySequence
 
+from .pen_buttons import BUTTON_NAMES
 from .document import BACKGROUNDS, DEFAULT_CANVAS, DEFAULT_STYLE, DEFAULT_TEXT, number
 
 TOOLS = {
@@ -90,6 +91,7 @@ DEFAULTS = (
         note_mode=False,
         details=True,
         shortcuts=KEYS,
+        pen_buttons=dict.fromkeys(ACTIONS, ""),
         presets=[["#25382e", 3], ["#ad453a", 3], ["#295886", 2]],
     )
 )
@@ -123,6 +125,15 @@ def validate_preferences(values):
     if not isinstance(values, dict):
         return {}, ["sketch"]
     for k, v in values.items():
+        if k == "pen_buttons" and isinstance(v, dict):
+            buttons = {}
+            for action, name in v.items():
+                if action in ACTIONS and (name == "" or name in BUTTON_NAMES.values()):
+                    buttons[action] = name
+                else:
+                    errors.append("sketch.pen_buttons." + action)
+            valid[k] = buttons
+            continue
         if k == "shortcuts" and isinstance(v, dict):
             keys = {}
             for action, seq in v.items():
@@ -166,13 +177,16 @@ class Preferences:
         except (TypeError, ValueError):
             self.stored = {}
         self.values = DEFAULTS | self.stored | overrides
-        self.values["shortcuts"] = KEYS | self.stored.get("shortcuts", {}) | overrides.get("shortcuts", {})
+        for key in ("shortcuts", "pen_buttons"):
+            self.values[key] = DEFAULTS[key] | self.stored.get(key, {}) | overrides.get(key, {})
 
     def set(self, key, value):
-        self.values[key] = value
-        if key == "shortcuts":
+        if key in ("shortcuts", "pen_buttons"):
             locked = self.overrides.get(key, {})
             self.stored[key] = self.stored.get(key, {}) | {k: v for k, v in value.items() if k not in locked}
-        elif key not in self.overrides:
-            self.stored[key] = value
+            self.values[key] = DEFAULTS[key] | self.stored[key] | locked
+        else:
+            self.values[key] = value
+            if key not in self.overrides:
+                self.stored[key] = value
         self.settings.setValue("sketch/preferences", json.dumps(self.stored, ensure_ascii=False))

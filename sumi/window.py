@@ -28,6 +28,7 @@ from .style import CANVAS, PAPERS
 from .project import project_preferences
 from .tables import table_span
 from .sketch.dialog import SketchDialog
+from .sketch.pen_buttons import PenButtons
 from .sketch.preferences import Preferences
 from .sketch.storage import image_target
 
@@ -126,6 +127,8 @@ class Window(QMainWindow):
         self.outline_timer = QTimer(self, singleShot=True, interval=180)
         self.outline_timer.timeout.connect(self.outline_update)
         self.build()
+        self.open_pen_button = ""
+        self.editor_buttons = PenButtons(self.editor.viewport(), self.pen_open_action)
         self.apply_prefs()
         self.resize(1340, 840)
         if geometry := self.settings.value("geometry"):
@@ -758,6 +761,10 @@ class Window(QMainWindow):
                 self.editor.setFocus()
             dialog.deleteLater()
 
+    def pen_open_action(self, name):
+        if self.path and not self.editor.preedit and name == self.open_pen_button:
+            return self.sketch_action.trigger
+
     def sketch_preferences(self):
         return Preferences(self.settings, self.overrides.get("sketch", {}))
 
@@ -784,7 +791,7 @@ class Window(QMainWindow):
                             self.compile()
                         else:
                             self.image_path(dialog.saved_path, cursor)
-                    self.sketch_action.setShortcut(prefs.values["shortcuts"]["open"])
+                    self.apply_sketch_bindings(prefs)
                 finally:
                     dialog.deleteLater()
             except (OSError, ValueError) as exc:
@@ -863,9 +870,13 @@ class Window(QMainWindow):
             if self.prefs["live"]:
                 self.compile()
 
+    def apply_sketch_bindings(self, prefs):
+        self.sketch_action.setShortcut(prefs.values["shortcuts"]["open"])
+        self.open_pen_button = prefs.values["pen_buttons"]["open"]
+
     def apply_prefs(self):
         p = self.prefs
-        self.sketch_action.setShortcut(self.sketch_preferences().values["shortcuts"]["open"])
+        self.apply_sketch_bindings(self.sketch_preferences())
         self.editor.setFont(QFont(p["font"], p["size"]))
         self.editor.setTabStopDistance(self.editor.fontMetrics().horizontalAdvance(" ") * p["tab"])
         self.editor.numbers, self.editor.tab_spaces = p["numbers"], p["tab"]
