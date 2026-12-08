@@ -1,0 +1,102 @@
+name: Mobile Android preview
+
+on:
+  push:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile.yml"
+      - "sumi/assets/mark.svg"
+      - "sumi/assets/example/**"
+    tags:
+      - "mobile-v*"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Japanese & math fonts for offline Typst typesetting
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-ipafont-gothic fonts-ipafont-mincho fonts-dejavu-core
+          mkdir -p mobile/public/fonts
+          curl -fsSL -o mobile/public/fonts/NewCMMath-Regular.otf \
+            https://cdn.jsdelivr.net/gh/typst/typst-assets@v0.13.1/files/fonts/NewCMMath-Regular.otf
+          curl -fsSL -o mobile/public/fonts/LibertinusSerif-Regular.otf \
+            https://cdn.jsdelivr.net/gh/typst/typst-assets@v0.13.1/files/fonts/LibertinusSerif-Regular.otf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies, test, and build web bundle
+        working-directory: mobile
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npx cap sync android
+
+      - name: Build Android preview APK
+        working-directory: mobile/android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk Sumi-Android-preview.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sumi-Android-preview
+          path: Sumi-Android-preview.apk
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/mobile-v')
+    needs: android
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sumi-Android-preview
+          path: release-assets
+
+      - name: Publish mobile preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cat <<'EOF' > release-notes.md
+          Sumi のスマホ用プレビュー版（Android APK）です。`Sumi-Android-preview.apk` を Android 端末にダウンロードしてインストールしてください。
+
+          主な機能:
+          - Typst ソースエディタ（構文色分け・行番号・自動括弧閉じ・クイック記号バー）
+          - オフライン対応 Typst リアルタイムプレビュー（日本語フォント同梱）
+          - PDF / `.typ` ソース書き出し・共有
+          - プロジェクトファイル管理（初回は Field Notes サンプルを生成）
+          - 4 種類のカラーテーマ（墨 Zen / 深苔 / 藍墨 / 和紙）と用紙背景色
+          - 8 カテゴリの数式パレット・行列挿入
+          - タッチ・筆圧対応の手書き図キャンバス（SVG 出力・自動挿入）
+          EOF
+          gh release create "$RELEASE_TAG" release-assets/Sumi-Android-preview.apk \
+            --verify-tag --prerelease --title "Sumi Mobile Preview ($RELEASE_TAG)" \
+            --notes-file release-notes.md

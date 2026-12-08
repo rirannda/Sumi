@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ja" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1b221f" />
+    <meta name="description" content="Sumi — 日本語 Typst モバイルエディター" />
+    <link rel="icon" type="image/svg+xml" href="./mark.svg" />
+    <title>Sumi Mobile</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Top App Bar -->
+      <header class="top-bar">
+        <div class="top-left">
+          <button type="button" class="icon-btn" id="btn-files" aria-label="ファイル一覧">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+            </svg>
+          </button>
+          <img src="./mark.svg" alt="Sumi" class="brand-mark" />
+          <div class="title-group">
+            <h1 class="brand-name">Sumi</h1>
+            <span class="active-filename" id="active-filename">main.typ</span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="btn-compile" aria-label="再コンパイル" title="再コンパイル">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+          <button type="button" class="primary-btn compact" id="btn-export-pdf">PDF</button>
+          <button type="button" class="icon-btn" id="btn-settings" aria-label="環境設定" title="環境設定">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Workspace Area -->
+      <main class="workspace" id="workspace" data-mode="editor">
+        <!-- Editor Pane -->
+        <section class="pane editor-pane" id="editor-pane">
+          <div class="editor-container" id="editor-container">
+            <div class="line-gutter" id="line-gutter" aria-hidden="true">1</div>
+            <div class="editor-scroll" id="editor-scroll">
+              <pre class="editor-highlight" id="editor-highlight" aria-hidden="true"></pre>
+              <textarea
+                id="source-editor"
+                class="source-editor"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                autocorrect="off"
+                aria-label="Typst ソースエディタ"
+              ></textarea>
+            </div>
+          </div>
+
+          <!-- Quick Symbol & Tool Ribbon -->
+          <div class="quick-bar" id="quick-bar" role="toolbar" aria-label="クイック入力">
+            <button type="button" class="quick-btn accent-chip" id="btn-open-math">∑ 数式</button>
+            <button type="button" class="quick-btn accent-chip" id="btn-open-sketch">✎ 手書き</button>
+            <span class="quick-sep"></span>
+            <button type="button" class="quick-btn" id="btn-undo" aria-label="元に戻す">↶</button>
+            <button type="button" class="quick-btn" id="btn-redo" aria-label="やり直し">↷</button>
+            <span class="quick-sep"></span>
+            <button type="button" class="quick-btn mono" data-insert="#">#</button>
+            <button type="button" class="quick-btn mono" data-insert="$">$</button>
+            <button type="button" class="quick-btn mono" data-insert="=">=</button>
+            <button type="button" class="quick-btn mono" data-insert="*">*</button>
+            <button type="button" class="quick-btn mono" data-insert="_">_</button>
+            <button type="button" class="quick-btn mono" data-insert="[]" data-caret="1">[ ]</button>
+            <button type="button" class="quick-btn mono" data-insert="()" data-caret="1">( )</button>
+            <button type="button" class="quick-btn mono" data-insert="{}" data-caret="1">{ }</button>
+            <button type="button" class="quick-btn mono" data-insert="  ">⇥</button>
+          </div>
+        </section>
+
+        <!-- Preview Pane -->
+        <section class="pane preview-pane" id="preview-pane">
+          <div class="preview-toolbar">
+            <span class="compile-status" id="compile-status">準備中…</span>
+            <div class="zoom-controls">
+              <button type="button" class="ghost-btn compact" id="btn-zoom-out">−</button>
+              <button type="button" class="ghost-btn compact" id="btn-zoom-fit">幅</button>
+              <button type="button" class="ghost-btn compact" id="btn-zoom-in">＋</button>
+            </div>
+          </div>
+
+          <div class="preview-viewport" id="preview-viewport">
+            <div class="preview-stage" id="preview-stage">
+              <div class="preview-empty">プレビューを生成しています…</div>
+            </div>
+          </div>
+
+          <div class="error-panel hidden" id="error-panel">
+            <div class="error-header">
+              <span>コンパイルエラー</span>
+              <button type="button" class="ghost-btn compact" id="btn-close-error">閉じる</button>
+            </div>
+            <pre class="error-message" id="error-message"></pre>
+          </div>
+        </section>
+      </main>
+
+      <!-- Bottom Navigation Tabs -->
+      <nav class="bottom-nav" aria-label="表示モード">
+        <button type="button" class="nav-tab active" data-mode="editor">
+          <span class="nav-icon">✎</span>
+          <span>原稿</span>
+        </button>
+        <button type="button" class="nav-tab" data-mode="preview">
+          <span class="nav-icon">◫</span>
+          <span>プレビュー</span>
+        </button>
+        <button type="button" class="nav-tab" data-mode="split">
+          <span class="nav-icon">◧</span>
+          <span>分割</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- File Explorer Drawer -->
+    <div class="drawer-backdrop hidden" id="file-drawer-backdrop">
+      <aside class="drawer" id="file-drawer" aria-label="ファイル管理">
+        <div class="drawer-header">
+          <span class="drawer-title">プロジェクト</span>
+          <button type="button" class="icon-btn" id="btn-close-drawer" aria-label="閉じる">✕</button>
+        </div>
+        <div class="drawer-actions">
+          <button type="button" class="primary-btn compact" id="btn-new-file">＋ 新規 .typ</button>
+          <button type="button" class="secondary-btn compact" id="btn-export-source">ソース書き出し</button>
+        </div>
+        <ul class="file-list" id="file-list"></ul>
+        <div class="drawer-footer">
+          <button type="button" class="ghost-btn compact" id="btn-reset-sample">サンプルを復元</button>
+          <span class="version-tag">Sumi Mobile Preview</span>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Math Palette Bottom Sheet -->
+    <div class="modal-backdrop hidden" id="math-modal">
+      <div class="bottom-sheet">
+        <div class="sheet-header">
+          <span class="modal-title">数式パレット</span>
+          <div class="sheet-header-right">
+            <label class="toggle-chip">
+              <input type="checkbox" id="math-wrap-dollar" checked />
+              <span>$ で囲む</span>
+            </label>
+            <button type="button" class="icon-btn" id="btn-close-math" aria-label="閉じる">✕</button>
+          </div>
+        </div>
+        <div class="math-tabs" id="math-tabs"></div>
+        <div class="math-grid" id="math-grid"></div>
+        <div class="math-matrix-bar hidden" id="math-matrix-bar">
+          <span>行列サイズ</span>
+          <input type="number" id="matrix-rows" min="1" max="6" value="2" />
+          <span>×</span>
+          <input type="number" id="matrix-cols" min="1" max="6" value="2" />
+          <button type="button" class="primary-btn compact" id="btn-insert-matrix">挿入</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal-backdrop hidden" id="settings-modal">
+      <div class="dialog-card">
+        <div class="sheet-header">
+          <span class="modal-title">環境設定</span>
+          <button type="button" class="icon-btn" id="btn-close-settings" aria-label="閉じる">✕</button>
+        </div>
+        <div class="settings-body">
+          <div class="setting-group">
+            <label class="setting-label">カラーパレット</label>
+            <div class="theme-grid" id="theme-grid"></div>
+          </div>
+
+          <div class="setting-group">
+            <label class="setting-label">用紙の背景色</label>
+            <div class="paper-row" id="paper-row"></div>
+          </div>
+
+          <div class="setting-row">
+            <label for="setting-font-size">文字サイズ (<span id="font-size-value">15</span>px)</label>
+            <input type="range" id="setting-font-size" min="12" max="22" step="1" value="15" />
+          </div>
+
+          <div class="setting-row">
+            <label for="setting-delay">プレビュー待機 (<span id="delay-value">450</span>ms)</label>
+            <input type="range" id="setting-delay" min="200" max="1500" step="50" value="450" />
+          </div>
+
+          <label class="setting-switch">
+            <span>行番号を表示</span>
+            <input type="checkbox" id="setting-line-numbers" checked />
+          </label>
+
+          <label class="setting-switch">
+            <span>行を折り返す</span>
+            <input type="checkbox" id="setting-word-wrap" checked />
+          </label>
+
+          <label class="setting-switch">
+            <span>括弧・記号を自動で閉じる</span>
+            <input type="checkbox" id="setting-auto-close" checked />
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

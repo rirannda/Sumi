@@ -4,3 +4,17 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+
+# Mobile (Capacitor / Android)
+mobile/node_modules/
+mobile/dist/
+mobile/public/wasm/
+mobile/public/fonts/
+mobile/public/example/
+mobile/public/mark.svg
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/src/main/assets/public/
+mobile/android/local.properties
+mobile/android/capacitor-cordova-android-plugins/
