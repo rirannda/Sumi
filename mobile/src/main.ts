@@ -6,6 +6,7 @@ import {
   UndoStack,
 } from './editorUtils';
 import { exportBinaryFile, exportTextFile } from './exportUtils';
+import { pickNativeFolder, supportsNativeFolderPicker } from './folderPicker';
 import {
   computeInsertion,
   formatExample,
@@ -527,6 +528,7 @@ class SumiMobileApp {
   private async importLocalFiles(fileList: FileList | null, fromFolder: boolean): Promise<void> {
     if (!fileList || fileList.length === 0) return;
 
+    const nextFiles: Record<string, ProjectFile> = fromFolder ? {} : { ...this.files };
     const importedPaths: string[] = [];
     const now = Date.now();
 
@@ -543,7 +545,7 @@ class SumiMobileApp {
 
       if (isBin) {
         const buf = await file.arrayBuffer();
-        this.files[targetPath] = {
+        nextFiles[targetPath] = {
           path: targetPath,
           content: arrayBufferToBase64(buf),
           updatedAt: now,
@@ -551,7 +553,7 @@ class SumiMobileApp {
         };
       } else {
         const text = await file.text();
-        this.files[targetPath] = {
+        nextFiles[targetPath] = {
           path: targetPath,
           content: text,
           updatedAt: now,
@@ -566,6 +568,7 @@ class SumiMobileApp {
       return;
     }
 
+    this.files = nextFiles;
     saveFiles(this.files);
     this.renderFileList();
 
@@ -588,6 +591,58 @@ class SumiMobileApp {
     );
   }
 
+  private async openNativeFolder(): Promise<void> {
+    try {
+      const res = await pickNativeFolder();
+      if (res.canceled) return;
+      const picked = res.files ?? [];
+      if (picked.length === 0) {
+        this.showToast('フォルダー内に読み込めるファイルがありませんでした');
+        return;
+      }
+
+      const nextFiles: Record<string, ProjectFile> = {};
+      const now = Date.now();
+      const importedPaths: string[] = [];
+
+      for (const item of picked) {
+        const normalized = normalizePath(item.path);
+        if (!normalized) continue;
+        nextFiles[normalized] = {
+          path: normalized,
+          content: item.content,
+          updatedAt: now,
+          encoding: item.encoding,
+        };
+        importedPaths.push(normalized);
+      }
+
+      this.files = nextFiles;
+      saveFiles(this.files);
+      this.renderFileList();
+
+      const firstTyp =
+        importedPaths.find((p) => p === 'main.typ') ??
+        importedPaths.find((p) => p.endsWith('.typ')) ??
+        importedPaths.find((p) => !isBinaryFilePath(p));
+
+      if (firstTyp) {
+        this.openFile(firstTyp);
+      } else {
+        this.scheduleCompile(120);
+      }
+
+      this.fileDrawerBackdrop.classList.add('hidden');
+      this.showToast(
+        `${res.folderName || 'フォルダー'}（${importedPaths.length} 件）を開きました`,
+      );
+    } catch (err) {
+      this.showToast(
+        `フォルダーを開けませんでした: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   private bindEvents(): void {
     const inputOpenFiles = document.getElementById('input-open-files') as HTMLInputElement;
     const inputOpenFolder = document.getElementById('input-open-folder') as HTMLInputElement;
@@ -598,8 +653,12 @@ class SumiMobileApp {
     });
 
     document.getElementById('btn-open-folder')!.addEventListener('click', () => {
-      inputOpenFolder.value = '';
-      inputOpenFolder.click();
+      if (supportsNativeFolderPicker()) {
+        void this.openNativeFolder();
+      } else {
+        inputOpenFolder.value = '';
+        inputOpenFolder.click();
+      }
     });
 
     inputOpenFiles.addEventListener('change', () => {

@@ -112,7 +112,7 @@ class TypstEngine {
         await this.ensureInit();
         await this.syncFiles(files);
         const virtualMain = '/' + mainPath.replace(/^\/+/, '');
-        const svg = await $typst.svg({ mainFilePath: virtualMain });
+        const svg = await $typst.svg({ mainFilePath: virtualMain, root: '/' });
         return {
           ok: true,
           svg,
@@ -133,7 +133,7 @@ class TypstEngine {
       await this.ensureInit();
       await this.syncFiles(files);
       const virtualMain = '/' + mainPath.replace(/^\/+/, '');
-      const pdf = await $typst.pdf({ mainFilePath: virtualMain });
+      const pdf = await $typst.pdf({ mainFilePath: virtualMain, root: '/' });
       if (!pdf) {
         throw new Error('PDF の生成に失敗しました。');
       }
@@ -143,13 +143,21 @@ class TypstEngine {
 }
 
 function formatError(err: unknown): string {
-  if (typeof err === 'string') return err;
-  if (err instanceof Error) return err.message;
-  try {
-    return JSON.stringify(err, null, 2);
-  } catch {
-    return String(err);
+  let raw: string;
+  if (typeof err === 'string') raw = err;
+  else if (err instanceof Error) raw = err.message;
+  else {
+    try {
+      raw = JSON.stringify(err, null, 2);
+    } catch {
+      raw = String(err);
+    }
   }
+
+  if (raw.includes('outside of project root')) {
+    return `${raw}\n\n[ヒント] ../ などで現在のプロジェクトルートより上のファイルを参照しています。参照先を含む親フォルダーを「📁 フォルダーを開く」から読み込んでください。`;
+  }
+  return raw;
 }
 
 export const typstEngine = new TypstEngine();
