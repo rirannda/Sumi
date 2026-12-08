@@ -42,7 +42,10 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
+      - name: Verify preinstalled Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          ls -la "${ANDROID_HOME}/platforms" "${ANDROID_HOME}/build-tools"
 
       - name: Install dependencies, test, and build web bundle
         working-directory: mobile
