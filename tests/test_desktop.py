@@ -644,4 +644,94 @@ class DesktopTests(unittest.TestCase):
         finally:
             self.window.set_theme(previous_theme or DEFAULT_THEME)
 
+    def test_explorer_copy_cut_paste_duplicate_and_delete(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        root = self.path.parent
+        sub = root / "sub"
+        sub.mkdir()
+        note = root / "note.typ"
+        note.write_text("= Note\n", encoding="utf-8")
+
+        # Duplicate creates a unique sibling copy
+        self.window.duplicate_path(note)
+        dup1 = root / "note - copy.typ"
+        self.assertTrue(dup1.is_file())
+        self.assertEqual(dup1.read_text(encoding="utf-8"), "= Note\n")
+
+        # Copy + paste into same folder creates numbered copy; into subfolder preserves name
+        self.window.copy_path(note)
+        self.window.paste_path(root)
+        dup2 = root / "note - copy 2.typ"
+        self.assertTrue(dup2.is_file())
+        self.window.paste_path(sub)
+        self.assertTrue((sub / "note.typ").is_file())
+
+        # Copy relative path
+        self.window.copy_relative_path(sub / "note.typ")
+        self.assertEqual(self.app.clipboard().text(), "sub/note.typ")
+
+        # Cut + paste moves active file and reloads it
+        self.window.load_file(dup1)
+        self.window.cut_path(dup1)
+        self.window.paste_path(sub)
+        moved = sub / "note - copy.typ"
+        self.assertFalse(dup1.exists())
+        self.assertTrue(moved.is_file())
+        self.assertEqual(self.window.path, moved.resolve())
+
+        # Delete removes file and clears editor if active
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.window.delete_path(moved)
+        self.assertFalse(moved.exists())
+        self.assertIsNone(self.window.path)
+
+        # Copying folder into itself is rejected
+        with patch.object(self.window, "message") as message:
+            self.window.copy_path(sub)
+            self.window.paste_path(sub)
+        self.assertTrue(message.called)
+
+    def test_redo_ctrl_y_and_customizable_shortcuts(self):
+        from PySide6.QtGui import QKeySequence
+        from PySide6.QtWidgets import QMessageBox
+        from sumi.dialogs import SettingsDialog
+        from sumi.project import DEFAULT_SHORTCUTS
+        from sumi.sketch.preferences import KEYS
+
+        self.assertEqual(self.window.menu_actions["redo"].shortcut().toString(), "Ctrl+Y")
+        self.assertEqual(KEYS["redo"], "Ctrl+Y")
+
+        previous = dict(self.window.global_prefs["shortcuts"])
+        try:
+            dialog = SettingsDialog(self.window.global_prefs, self.window)
+            dialog.shortcut_widgets["compile"].setKeySequence(QKeySequence("F9"))
+            dialog.shortcut_widgets["redo"].setKeySequence(QKeySequence("Ctrl+Shift+Z"))
+            values = dialog.values()
+            self.assertEqual(values["shortcuts"]["compile"], "F9")
+            self.assertEqual(values["shortcuts"]["redo"], "Ctrl+Shift+Z")
+
+            # Duplicate shortcuts are rejected on accept()
+            dialog.shortcut_widgets["undo"].setKeySequence(QKeySequence("F9"))
+            with patch.object(QMessageBox, "warning") as warn:
+                dialog.accept()
+            self.assertTrue(warn.called)
+
+            dialog.reset_shortcuts()
+            self.assertEqual(dialog.shortcut_widgets["redo"].keySequence().toString(), "Ctrl+Y")
+            dialog.reject()
+
+            # Apply custom shortcut via sumi.json
+            (self.path.parent / "sumi.json").write_text('{"shortcuts": {"compile": "F9"}}', encoding="utf-8")
+            self.window.set_project(self.path.parent, self.path)
+            self.assertEqual(self.window.menu_actions["compile"].shortcut().toString(), "F9")
+            self.assertEqual(self.window.menu_actions["redo"].shortcut().toString(), "Ctrl+Y")
+        finally:
+            self.window.global_prefs["shortcuts"] = DEFAULT_SHORTCUTS | previous
+            self.window.overrides = {}
+            self.window.prefs = self.window._merged_prefs()
+            self.window.apply_prefs()
+
+
+
 

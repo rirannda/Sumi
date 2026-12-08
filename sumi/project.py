@@ -11,6 +11,66 @@ CHOICES = {
     "theme": tuple(THEMES),
 }
 
+SHORTCUT_LABELS = {
+    "new_file": "新規ファイル",
+    "open_file": "ファイルを開く",
+    "open_folder": "フォルダーを開く",
+    "save": "保存",
+    "export_pdf": "PDF 書き出し",
+    "quit": "終了",
+    "undo": "元に戻す",
+    "redo": "やり直す",
+    "find": "検索",
+    "format": "文書を整形",
+    "preferences": "環境設定",
+    "bold": "太字",
+    "italic": "斜体",
+    "math": "数式",
+    "table": "表",
+    "toggle_side": "エクスプローラー",
+    "toggle_git": "Git",
+    "toggle_preview": "プレビュー",
+    "zen_mode": "Zen モード",
+    "compile": "コンパイル",
+}
+
+DEFAULT_SHORTCUTS = {
+    "new_file": "Ctrl+N",
+    "open_file": "Ctrl+O",
+    "open_folder": "Ctrl+Shift+O",
+    "save": "Ctrl+S",
+    "export_pdf": "Ctrl+Shift+E",
+    "quit": "Ctrl+Q",
+    "undo": "Ctrl+Z",
+    "redo": "Ctrl+Y",
+    "find": "Ctrl+F",
+    "format": "Ctrl+Shift+I",
+    "preferences": "Ctrl+,",
+    "bold": "Ctrl+B",
+    "italic": "Ctrl+I",
+    "math": "Alt+M",
+    "table": "Alt+T",
+    "toggle_side": "Ctrl+Shift+B",
+    "toggle_git": "Ctrl+Shift+G",
+    "toggle_preview": "Ctrl+Shift+P",
+    "zen_mode": "F11",
+    "compile": "F5",
+}
+
+
+def validate_shortcuts(values):
+    from PySide6.QtGui import QKeySequence
+
+    if not isinstance(values, dict):
+        return {}, ["shortcuts"]
+    valid, errors = {}, []
+    for action, seq in values.items():
+        if action in DEFAULT_SHORTCUTS and isinstance(seq, str) and (not seq or QKeySequence(seq).toString()):
+            valid[action] = QKeySequence(seq).toString() if seq else ""
+        else:
+            errors.append("shortcuts." + str(action))
+    return valid, errors
+
 
 def project_preferences(root, defaults):
     path = root / "sumi.json"
@@ -27,6 +87,9 @@ def project_preferences(root, defaults):
         if key == "sketch":
             from .sketch.preferences import validate_preferences
             valid[key], errors = validate_preferences(value)
+            invalid.extend(errors)
+        elif key == "shortcuts":
+            valid[key], errors = validate_shortcuts(value)
             invalid.extend(errors)
         elif (key not in defaults or type(value) is not type(defaults[key])
                 or key in RANGES and not RANGES[key][0] <= value <= RANGES[key][1]

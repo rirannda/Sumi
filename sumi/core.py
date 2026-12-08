@@ -30,6 +30,54 @@ def atomic_write(path: Path, data: bytes):
         temp.unlink(missing_ok=True)
 
 
+def unique_copy_path(directory: Path, name: str, *, is_dir: bool = False) -> Path:
+    candidate = directory / name
+    if not candidate.exists():
+        return candidate
+    path = Path(name)
+    is_dotfile = path.name.startswith(".") and path.name.count(".") == 1
+    if is_dir or is_dotfile:
+        stem, suffix = path.name, ""
+    else:
+        stem, suffix = path.stem, path.suffix
+    index = 1
+    while True:
+        label = "copy" if index == 1 else f"copy {index}"
+        candidate = directory / f"{stem} - {label}{suffix}"
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
+def copy_entry(src: Path, dest_dir: Path) -> Path:
+    src = src.resolve()
+    dest_dir = dest_dir.resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"コピー元が見つかりません: {src.name}")
+    if src.is_dir() and dest_dir.is_relative_to(src):
+        raise ValueError("フォルダーを自分自身の中にコピーすることはできません。")
+    dest = unique_copy_path(dest_dir, src.name, is_dir=src.is_dir())
+    if src.is_dir():
+        shutil.copytree(src, dest)
+    else:
+        shutil.copy2(src, dest)
+    return dest
+
+
+def move_entry(src: Path, dest_dir: Path) -> Path:
+    src = src.resolve()
+    dest_dir = dest_dir.resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"移動元が見つかりません: {src.name}")
+    if src.parent == dest_dir:
+        return src
+    if src.is_dir() and dest_dir.is_relative_to(src):
+        raise ValueError("フォルダーを自分自身の中に移動することはできません。")
+    dest = unique_copy_path(dest_dir, src.name, is_dir=src.is_dir())
+    shutil.move(str(src), str(dest))
+    return dest
+
+
 def install_highlighter(root: Path):
     target = root / "typ-hl"
     if target.exists():
