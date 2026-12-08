@@ -1,8 +1,8 @@
 import re
 
 from PySide6.QtCore import Qt, QRect, Signal, QStringListModel, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QTextCharFormat, QSyntaxHighlighter, QTextCursor
-from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QWidget
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QTextCharFormat, QSyntaxHighlighter, QTextCursor
+from PySide6.QtWidgets import QApplication, QCompleter, QPlainTextEdit, QTextEdit, QWidget
 from pygments.lexers.typst import TypstLexer
 from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, String
 
@@ -157,17 +157,131 @@ class Editor(QPlainTextEdit):
         self.blockCountChanged.connect(self.update_gutter)
         self.updateRequest.connect(self.scroll_gutter)
         self.cursorPositionChanged.connect(self.gutter.update)
-        self.document().setDocumentMargin(12)
+        self.document().setDocumentMargin(20)
         self.setAccessibleName("Typst ソースエディター")
+        self.zen_padding = 0
+        self.selection_bg, self.selection_fg = "#2d4b3f", "#eef7f1"
+        self.multi_cursors: list[QTextCursor] = []
+        self._column_dragging = False
+        self._column_anchor: tuple[int, int] | None = None
 
-    def set_paper(self, paper, *, dark):
+    def setPlainText(self, text):
+        self.clear_multi_cursors()
+        super().setPlainText(text)
+
+    def has_multi_cursors(self) -> bool:
+        return len(self.multi_cursors) > 1
+
+    def clear_multi_cursors(self):
+        if self.multi_cursors or self._column_dragging:
+            self.multi_cursors = []
+            self._column_dragging = False
+            self._column_anchor = None
+            self.setExtraSelections([])
+            self.viewport().update()
+
+    def _cursor_block_col(self, pos) -> tuple[int, int]:
+        cur = self.cursorForPosition(pos)
+        return cur.blockNumber(), cur.positionInBlock()
+
+    def _build_column_cursors(self, start_line: int, start_col: int, end_line: int, end_col: int) -> list[QTextCursor]:
+        doc = self.document()
+        low, high = (start_line, end_line) if start_line <= end_line else (end_line, start_line)
+        cursors: list[QTextCursor] = []
+        for line in range(low, high + 1):
+            block = doc.findBlockByNumber(line)
+            if not block.isValid():
+                continue
+            max_col = max(0, block.length() - 1)
+            c1 = min(start_col, max_col)
+            c2 = min(end_col, max_col)
+            cur = QTextCursor(doc)
+            cur.setPosition(block.position() + c1)
+            cur.setPosition(block.position() + c2, QTextCursor.KeepAnchor)
+            cursors.append(cur)
+        return cursors
+
+    def _sync_multi_cursor_visuals(self):
+        selections = []
+        for cur in self.multi_cursors:
+            if cur.hasSelection():
+                extra = QTextEdit.ExtraSelection()
+                extra.cursor = QTextCursor(cur)
+                extra.format.setBackground(QColor(self.selection_bg))
+                extra.format.setForeground(QColor(self.selection_fg))
+                selections.append(extra)
+        self.setExtraSelections(selections)
+        if self.multi_cursors:
+            self.setTextCursor(QTextCursor(self.multi_cursors[-1]))
+        self.viewport().update()
+
+    def _edit_multi(self, action):
+        if not self.multi_cursors or self.isReadOnly():
+            return
+        anchor = self.multi_cursors[0]
+        anchor.beginEditBlock()
+        try:
+            for cur in reversed(self.multi_cursors):
+                action(cur)
+        finally:
+            anchor.endEditBlock()
+        self._sync_multi_cursor_visuals()
+
+    def mousePressEvent(self, event):
+        alt_shift = Qt.AltModifier | Qt.ShiftModifier
+        if event.button() == Qt.LeftButton and (event.modifiers() & alt_shift) == alt_shift:
+            self.completer.popup().hide()
+            self._column_anchor = self._cursor_block_col(event.position().toPoint())
+            self._column_dragging = True
+            self.multi_cursors = self._build_column_cursors(*self._column_anchor, *self._column_anchor)
+            self._sync_multi_cursor_visuals()
+            event.accept()
+            return
+        if self.multi_cursors:
+            self.clear_multi_cursors()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._column_dragging and self._column_anchor is not None:
+            end_line, end_col = self._cursor_block_col(event.position().toPoint())
+            self.multi_cursors = self._build_column_cursors(*self._column_anchor, end_line, end_col)
+            self._sync_multi_cursor_visuals()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._column_dragging:
+            self._column_dragging = False
+            if len(self.multi_cursors) <= 1:
+                single = QTextCursor(self.multi_cursors[0]) if self.multi_cursors else None
+                self.clear_multi_cursors()
+                if single is not None:
+                    self.setTextCursor(single)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def set_paper(self, paper, *, dark, theme=None):
         self.paper = paper
         if dark:
-            ink = "#e4eae4"
-            self.active_number, self.number_color, self.guide_color = "#b6dfc4", "#93a399", "#43564a"
+            ink = theme["text"] if theme and theme["dark"] else "#dde5df"
+            if theme and theme["dark"]:
+                self.active_number = theme["gutter_active"]
+                self.number_color = theme["gutter_text"]
+                self.guide_color = theme["guide"]
+            else:
+                self.active_number, self.number_color, self.guide_color = "#9ec7ad", "#65756c", "#26332d"
         else:
-            ink = "#303e34"
-            self.active_number, self.number_color, self.guide_color = "#3a6255", "#65746b", "#c4cfc4"
+            ink = theme["text"] if theme and not theme["dark"] else "#2a322d"
+            if theme and not theme["dark"]:
+                self.active_number = theme["gutter_active"]
+                self.number_color = theme["gutter_text"]
+                self.guide_color = theme["guide"]
+            else:
+                self.active_number, self.number_color, self.guide_color = "#3b6956", "#859189", "#d2dad2"
+        if theme:
+            self.selection_bg, self.selection_fg = theme["highlight"], theme["highlight_text"]
         self.setStyleSheet(f"QPlainTextEdit#source {{background: {paper}; color: {ink};}}")
         self.highlighter.set_colors(dark)
         self.viewport().update()
@@ -175,35 +289,42 @@ class Editor(QPlainTextEdit):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self.guides:
-            return
-        painter = QPainter(self.viewport())
-        painter.setPen(QColor(self.guide_color))
-        block = self.firstVisibleBlock()
-        while block.isValid():
-            origin = self.blockBoundingGeometry(block).translated(self.contentOffset()).topLeft()
-            if origin.y() > event.rect().bottom():
-                break
-            layout = block.layout()
-            if block.isVisible() and layout.lineCount():
-                line = layout.lineAt(0)
-                column = level_start = 0
-                for i, ch in enumerate(block.text()[:line.textLength()]):
-                    if ch not in " \t":
-                        break
-                    column += self.tab_spaces - column % self.tab_spaces if ch == "\t" else 1
-                    if column % self.tab_spaces == 0:
-                        x = round(origin.x() + line.cursorToX(level_start)[0]) - 1
-                        top = round(origin.y() + line.y())
-                        painter.drawLine(x, top, x, top + round(line.height()) - 1)
-                        level_start = i + 1
-            block = block.next()
-        painter.end()
+        if self.guides:
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor(self.guide_color))
+            block = self.firstVisibleBlock()
+            while block.isValid():
+                origin = self.blockBoundingGeometry(block).translated(self.contentOffset()).topLeft()
+                if origin.y() > event.rect().bottom():
+                    break
+                layout = block.layout()
+                if block.isVisible() and layout.lineCount():
+                    line = layout.lineAt(0)
+                    column = level_start = 0
+                    for i, ch in enumerate(block.text()[:line.textLength()]):
+                        if ch not in " \t":
+                            break
+                        column += self.tab_spaces - column % self.tab_spaces if ch == "\t" else 1
+                        if column % self.tab_spaces == 0:
+                            x = round(origin.x() + line.cursorToX(level_start)[0]) - 1
+                            top = round(origin.y() + line.y())
+                            painter.drawLine(x, top, x, top + round(line.height()) - 1)
+                            level_start = i + 1
+                block = block.next()
+            painter.end()
+        if self.has_multi_cursors():
+            painter = QPainter(self.viewport())
+            caret_color = QColor(self.active_number)
+            for cur in self.multi_cursors:
+                rect = self.cursorRect(cur)
+                painter.fillRect(QRect(rect.left(), rect.top(), 2, rect.height()), caret_color)
+            painter.end()
 
     def update_gutter(self):
-        width = 18 + self.fontMetrics().horizontalAdvance("9") * max(2, len(str(self.blockCount()))) if self.numbers else 0
-        self.setViewportMargins(width, 0, 0, 0)
-        self.gutter.setGeometry(self.contentsRect().left(), self.contentsRect().top(), width, self.height())
+        width = 22 + self.fontMetrics().horizontalAdvance("9") * max(2, len(str(self.blockCount()))) if self.numbers else 0
+        pad = self.zen_padding
+        self.setViewportMargins(width + pad, 0, pad, 0)
+        self.gutter.setGeometry(self.contentsRect().left() + pad, self.contentsRect().top(), width, self.height())
 
     def scroll_gutter(self, rect, dy):
         if dy:
@@ -282,6 +403,12 @@ class Editor(QPlainTextEdit):
         composing = self.preedit or bool(event.preeditString())
         self.preedit = bool(event.preeditString())
         self.completer.popup().hide()
+        if self.has_multi_cursors():
+            commit = event.commitString()
+            if commit and not self.preedit and not self.isReadOnly():
+                self._edit_multi(lambda cur: cur.insertText(commit))
+            event.accept()
+            return
         direct_commit = not composing and not event.attributes() and not (
             event.replacementStart() or event.replacementLength()
         )
@@ -291,6 +418,94 @@ class Editor(QPlainTextEdit):
         super().inputMethodEvent(event)
         if event.commitString() and not self.preedit and self.suggestions:
             self.show_completions()
+
+    def _handle_multi_key(self, event) -> bool:
+        key = event.key()
+        mods = event.modifiers()
+        if key == Qt.Key_Escape:
+            self.clear_multi_cursors()
+            return True
+        if key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
+            self.clear_multi_cursors()
+            return False
+        if event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo):
+            self.clear_multi_cursors()
+            return False
+        if key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End):
+            mode = QTextCursor.KeepAnchor if (mods & Qt.ShiftModifier) else QTextCursor.MoveAnchor
+            word = bool(mods & Qt.ControlModifier)
+            op = {
+                Qt.Key_Left: QTextCursor.PreviousWord if word else QTextCursor.PreviousCharacter,
+                Qt.Key_Right: QTextCursor.NextWord if word else QTextCursor.NextCharacter,
+                Qt.Key_Home: QTextCursor.StartOfBlock,
+                Qt.Key_End: QTextCursor.EndOfBlock,
+            }[key]
+            for cur in self.multi_cursors:
+                cur.movePosition(op, mode)
+            self._sync_multi_cursor_visuals()
+            return True
+        if event.matches(QKeySequence.Copy):
+            joined = "\n".join(cur.selectedText().replace("\u2029", "\n") for cur in self.multi_cursors)
+            QApplication.clipboard().setText(joined)
+            return True
+        if event.matches(QKeySequence.Cut):
+            joined = "\n".join(cur.selectedText().replace("\u2029", "\n") for cur in self.multi_cursors)
+            QApplication.clipboard().setText(joined)
+            if not self.isReadOnly():
+                self._edit_multi(lambda cur: cur.removeSelectedText())
+            return True
+        if event.matches(QKeySequence.Paste):
+            if not self.isReadOnly():
+                text = QApplication.clipboard().text()
+                lines = text.splitlines()
+                if len(lines) == len(self.multi_cursors):
+                    anchor = self.multi_cursors[0]
+                    anchor.beginEditBlock()
+                    try:
+                        for cur, piece in zip(reversed(self.multi_cursors), reversed(lines)):
+                            cur.insertText(piece)
+                    finally:
+                        anchor.endEditBlock()
+                    self._sync_multi_cursor_visuals()
+                else:
+                    self._edit_multi(lambda cur: cur.insertText(text))
+            return True
+        if key == Qt.Key_Backspace:
+            def backspace(cur):
+                if cur.hasSelection():
+                    cur.removeSelectedText()
+                elif cur.positionInBlock() > 0:
+                    cur.deletePreviousChar()
+            self._edit_multi(backspace)
+            return True
+        if key == Qt.Key_Delete:
+            def delete(cur):
+                if cur.hasSelection():
+                    cur.removeSelectedText()
+                elif cur.positionInBlock() < cur.block().length() - 1:
+                    cur.deleteChar()
+            self._edit_multi(delete)
+            return True
+        if key == Qt.Key_Tab and not mods:
+            self._edit_multi(lambda cur: cur.insertText(" " * self.tab_spaces))
+            return True
+        if key in (Qt.Key_Return, Qt.Key_Enter) and not (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
+            self._edit_multi(lambda cur: cur.insertText("\n"))
+            return True
+        modifiers = mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        text = event.text()
+        if not modifiers and text and text >= " ":
+            def insert(cur):
+                if cur.hasSelection() and text in SURROUND_PAIRS:
+                    selected = cur.selectedText().replace("\u2029", "\n")
+                    closing = SURROUND_PAIRS[text]
+                    cur.insertText(text + selected + closing)
+                    cur.setPosition(cur.position() - units(closing))
+                else:
+                    cur.insertText(text)
+            self._edit_multi(insert)
+            return True
+        return False
 
     def type_pair(self, key):
         if self.isReadOnly():
@@ -316,6 +531,10 @@ class Editor(QPlainTextEdit):
         if self.preedit:
             super().keyPressEvent(event)
             return
+        if self.has_multi_cursors():
+            if self._handle_multi_key(event):
+                event.accept()
+                return
         modifiers = event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
         # Windows also reports AltGr-generated text as Ctrl+Alt.
         altgr_selection = modifiers == (Qt.ControlModifier | Qt.AltModifier) and self.textCursor().hasSelection()

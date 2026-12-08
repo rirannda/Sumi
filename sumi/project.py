@@ -2,8 +2,14 @@
 import json
 import re
 
+from .style import THEMES
+
 RANGES = {"size": (8, 32), "tab": (1, 8), "delay": (100, 3000), "width": (30, 200)}
-CHOICES = {"paper": ("墨", "生成り", "白", "薄緑"), "zoom": ("幅に合わせる", "ページ全体", "100%")}
+CHOICES = {
+    "paper": ("墨", "生成り", "白", "薄緑"),
+    "zoom": ("幅に合わせる", "ページ全体", "100%"),
+    "theme": tuple(THEMES),
+}
 
 
 def project_preferences(root, defaults):

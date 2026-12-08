@@ -553,3 +553,95 @@ class DesktopTests(unittest.TestCase):
         self.app.sendEvent(self.editor, event)
         QTest.keyClicks(self.editor, '")')
         self.assertEqual(self.editor.toPlainText(), '("日本")')
+
+    def test_alt_shift_column_drag_multi_line_editing(self):
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QMouseEvent
+
+        self.editor.setPlainText("alpha\nbeta\ngamma")
+        self.editor.setFocus()
+        self.app.processEvents()
+        doc = self.editor.document()
+        p0 = self.editor.cursorRect(QTextCursor(doc.findBlockByNumber(0))).center()
+        p2 = self.editor.cursorRect(QTextCursor(doc.findBlockByNumber(2))).center()
+        mods = Qt.AltModifier | Qt.ShiftModifier
+        press = QMouseEvent(QEvent.MouseButtonPress, QPointF(p0), QPointF(p0), Qt.LeftButton, Qt.LeftButton, mods)
+        move = QMouseEvent(QEvent.MouseMove, QPointF(p2), QPointF(p2), Qt.NoButton, Qt.LeftButton, mods)
+        release = QMouseEvent(QEvent.MouseButtonRelease, QPointF(p2), QPointF(p2), Qt.LeftButton, Qt.NoButton, mods)
+        self.app.sendEvent(self.editor.viewport(), press)
+        self.app.sendEvent(self.editor.viewport(), move)
+        self.app.sendEvent(self.editor.viewport(), release)
+        self.assertEqual(len(self.editor.multi_cursors), 3)
+        QTest.keyClicks(self.editor, "- ")
+        self.assertEqual(self.editor.toPlainText(), "- alpha\n- beta\n- gamma")
+        QTest.keyClick(self.editor, Qt.Key_Backspace)
+        self.assertEqual(self.editor.toPlainText(), "-alpha\n-beta\n-gamma")
+        QTest.keyClick(self.editor, Qt.Key_Escape)
+        self.assertFalse(self.editor.has_multi_cursors())
+
+    def test_git_panel_switch_and_note_commit_message_fill(self):
+        from datetime import date
+
+        prefs = self.window.sketch_preferences()
+        previous = prefs.values["note_mode"]
+        prefs.set("note_mode", False)
+        self.window.update_git_note_mode()
+        try:
+            self.window.set_side_mode("git")
+            self.assertEqual(self.window.side_stack.currentIndex(), 1)
+            self.assertTrue(self.window.git_tab_btn.isChecked())
+            self.assertFalse(self.window.git_panel.note_commit_btn.isVisible())
+
+            prefs.set("note_mode", True)
+            self.window._record_note_metadata(
+                self.path,
+                subject_slug="math",
+                subject_name="数学",
+                note_date=date(2026, 12, 8),
+                period=1,
+            )
+            self.window.update_git_note_mode()
+            self.assertTrue(self.window.git_panel.note_commit_btn.isVisible())
+            self.window.git_panel.note_commit_btn.click()
+            self.assertEqual(self.window.git_panel.message_input.text(), "December 08 1st pd")
+        finally:
+            prefs.set("note_mode", previous)
+            self.window.update_git_note_mode()
+
+    def test_zen_mode_and_switchable_color_palettes(self):
+        from PySide6.QtGui import QPalette
+        from sumi.style import DEFAULT_THEME, THEMES
+
+        previous_theme = self.window.prefs["theme"]
+        try:
+            self.window.set_theme("和紙 (Light)")
+            self.assertEqual(self.window.prefs["theme"], "和紙 (Light)")
+            self.assertGreater(self.app.palette().color(QPalette.Window).lightness(), 180)
+            self.assertEqual(self.editor.paper, THEMES["和紙 (Light)"]["base"])
+            self.assertTrue(self.window.theme_actions["和紙 (Light)"].isChecked())
+
+            self.window.set_theme("藍墨 (Indigo)")
+            self.assertEqual(self.window.prefs["theme"], "藍墨 (Indigo)")
+            self.assertLess(self.app.palette().color(QPalette.Window).lightness(), 60)
+            self.assertEqual(self.editor.paper, THEMES["藍墨 (Indigo)"]["base"])
+            self.assertTrue(self.window.theme_actions["藍墨 (Indigo)"].isChecked())
+
+            self.window.set_zen_mode(True)
+            self.assertTrue(self.window.zen_mode)
+            self.assertTrue(self.window.top_bar.isHidden())
+            self.assertTrue(self.window.sidebar.isHidden())
+            self.assertTrue(self.window.statusBar().isHidden())
+            self.assertFalse(self.window.zen_bar.isHidden())
+            self.assertGreater(self.editor.zen_padding, 0)
+
+            self.window.set_zen_mode(False)
+            self.assertFalse(self.window.zen_mode)
+            self.assertFalse(self.window.top_bar.isHidden())
+            self.assertFalse(self.window.sidebar.isHidden())
+            self.assertFalse(self.window.statusBar().isHidden())
+            self.assertTrue(self.window.zen_bar.isHidden())
+            self.assertEqual(self.editor.zen_padding, 0)
+        finally:
+            self.window.set_theme(previous_theme or DEFAULT_THEME)
+
+

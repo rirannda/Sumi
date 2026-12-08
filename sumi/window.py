@@ -9,22 +9,25 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import (Qt, QBuffer, QByteArray, QIODevice, QSettings, QSize, QMargins,
+from PySide6.QtCore import (Qt, QBuffer, QByteArray, QDate, QIODevice, QSettings, QSize, QMargins,
                             QTimer, QStandardPaths, QUrl)
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPalette, QKeySequence, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QPalette, QKeySequence, QTextCursor
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog,
-    QFileIconProvider, QFileSystemModel, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog,
+    QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPlainTextEdit, QPushButton,
-    QSplitter, QToolButton, QTreeView, QVBoxLayout, QWidget)
+    QSplitter, QStackedWidget, QToolButton, QTreeView, QVBoxLayout, QWidget)
 
 from .core import ASSETS, Formatter, atomic_write, install_highlighter, math_span, new_source
 from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, ThemeDialog
 from .editor import Editor
+from .git_panel import GitPanel
 from .jobs import RenderQueue
+from .notes import (PERIODS, create_note, format_note_commit_message, infer_note_metadata,
+                    jst_today, load_presets, note_paths)
 from .preview import PreviewView
-from .style import CANVAS, PAPERS
+from .style import CANVAS, PAPERS, THEMES, apply_theme, get_theme
 from .project import project_preferences
 from .tables import table_span
 from .sketch.dialog import SketchDialog
@@ -150,58 +153,101 @@ class Window(QMainWindow):
         QApplication.instance().applicationStateChanged.connect(self.app_state)
 
     def build(self):
+        self.zen_mode = False
+        self._zen_restore = (True, True)
         base, outer = pane("base")
         self.setCentralWidget(base)
-        top, band = row("top", 54, 15)
-        outer.addWidget(top)
+
+        self.top_bar, band = row("top", 44, 12)
+        outer.addWidget(self.top_bar)
         mark = QLabel()
-        mark.setPixmap(self.windowIcon().pixmap(31, 31))
+        mark.setPixmap(self.windowIcon().pixmap(22, 22))
         band.addWidget(mark)
         band.addWidget(label("Sumi", "brand"))
-        band.addSpacing(16)
+        band.addSpacing(10)
         self.menu = QMenuBar()
         self.menu.setNativeMenuBar(False)
         band.addWidget(self.menu, 0, Qt.AlignVCenter)
+        divider(band)
+        for glyph, title, fn in [
+            ("save", "保存 (Ctrl+S)", self.save),
+            ("undo-2", "元に戻す", lambda: self.editor.undo()),
+            ("redo-2", "やり直す", lambda: self.editor.redo()),
+        ]:
+            tool(band, glyph, title, fn)
+        divider(band)
+        for glyph, title, fn in [
+            ("heading-1", "見出しを挿入", self.heading),
+            ("sigma", "数式エディター (Alt+M)", self.math),
+            ("table-2", "表を作成 (Alt+T)", self.table),
+            ("image", "画像を挿入", self.image_file),
+            ("pencil", "手書き図を挿入 (Alt+D)", self.sketch),
+        ]:
+            tool(band, glyph, title, fn)
         band.addStretch()
+        tool(band, "play", "コンパイル (F5)", self.compile)
+        tool(band, "settings", "環境設定 (Ctrl+,)", self.preferences)
+        self.zen_btn = QPushButton("Zen")
+        self.zen_btn.setObjectName("ghost")
+        self.zen_btn.setToolTip("Zen モード (F11)")
+        self.zen_btn.clicked.connect(self.toggle_zen_mode)
+        band.addWidget(self.zen_btn)
         export = QPushButton("PDF 書き出し")
         export.setObjectName("export")
         export.clicked.connect(self.export_pdf)
         band.addWidget(export)
-        toolbar, bar = row("tools", 45, 12)
-        outer.addWidget(toolbar)
-        for glyph, title, fn in [("file-plus", "新規ファイル", self.new_file), ("folder-open", "フォルダーを開く", self.open_folder),
-                                 ("save", "保存 (Ctrl+S)", self.save)]:
-            tool(bar, glyph, title, fn)
-        divider(bar)
-        tool(bar, "undo-2", "元に戻す", lambda: self.editor.undo())
-        tool(bar, "redo-2", "やり直す", lambda: self.editor.redo())
-        divider(bar)
-        tool(bar, "heading-1", "見出しを挿入", self.heading, "見出し")
-        tool(bar, "sigma", "数式エディター", self.math, "数式")
-        tool(bar, "table-2", "表を作成", self.table, "表")
-        tool(bar, "image", "画像を挿入", self.image_file, "画像")
-        tool(bar, "pencil", "手書き図を挿入", self.sketch, "手書き")
-        bar.addStretch()
-        tool(bar, "play", "コンパイル (F5)", self.compile, "コンパイル")
-        divider(bar)
-        tool(bar, "settings", "環境設定", self.preferences)
+
+        self.zen_bar, zbar = row("zenBar", 28, 16)
+        self.zen_filename = label("ソース", "sub")
+        zbar.addWidget(self.zen_filename)
+        zbar.addStretch()
+        zen_preview = QPushButton("プレビュー")
+        zen_preview.setObjectName("ghost")
+        zen_preview.clicked.connect(lambda: self.preview_pane.setVisible(self.preview_pane.isHidden()))
+        zbar.addWidget(zen_preview)
+        zen_exit = QPushButton("Zen 終了 (F11)")
+        zen_exit.setObjectName("ghost")
+        zen_exit.clicked.connect(lambda: self.set_zen_mode(False))
+        zbar.addWidget(zen_exit)
+        self.zen_bar.hide()
+        outer.addWidget(self.zen_bar)
+
         self.split = QSplitter(Qt.Horizontal)
-        self.split.setHandleWidth(2)
+        self.split.setHandleWidth(1)
         self.split.setChildrenCollapsible(False)
         outer.addWidget(self.split, 1)
         self.sidebar, side = pane("side")
-        self.sidebar.setMinimumWidth(170)
+        self.sidebar.setMinimumWidth(190)
         self.split.addWidget(self.sidebar)
-        head, h = row("paneHead", 42, 14)
-        h.addWidget(label("エクスプローラー", "section"))
+        head, h = row("paneHead", 34, 8)
+        self.explorer_tab_btn = QToolButton()
+        self.explorer_tab_btn.setIcon(icon("folder"))
+        self.explorer_tab_btn.setIconSize(QSize(15, 15))
+        self.explorer_tab_btn.setText("エクスプローラー")
+        self.explorer_tab_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.explorer_tab_btn.setCheckable(True)
+        self.explorer_tab_btn.setChecked(True)
+        self.explorer_tab_btn.clicked.connect(lambda: self.set_side_mode("explorer"))
+        h.addWidget(self.explorer_tab_btn)
+        self.git_tab_btn = QToolButton()
+        self.git_tab_btn.setIcon(icon("git-branch"))
+        self.git_tab_btn.setIconSize(QSize(15, 15))
+        self.git_tab_btn.setText("Git")
+        self.git_tab_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.git_tab_btn.setCheckable(True)
+        self.git_tab_btn.clicked.connect(lambda: self.set_side_mode("git"))
+        h.addWidget(self.git_tab_btn)
         h.addStretch()
-        tool(h, "file-plus", "ファイルを作成", self.new_file)
+        self.new_file_side_btn = tool(h, "file-plus", "ファイルを作成", self.new_file)
         side.addWidget(head)
-        project, h = row("projectHead", 37, 12)
+        self.side_stack = QStackedWidget()
+        side.addWidget(self.side_stack, 1)
+        explorer_page, exp = pane("side")
+        project, h = row("projectHead", 32, 10)
         tool(h, "folder-open", "プロジェクトを切り替え", self.open_folder)
         self.project_name = label("", "section")
         h.addWidget(self.project_name, 1)
-        side.addWidget(project)
+        exp.addWidget(project)
         self.model = QFileSystemModel(self)
         self.icon_provider = FileIcons()
         self.model.setIconProvider(self.icon_provider)
@@ -215,23 +261,28 @@ class Window(QMainWindow):
         self.tree.activated.connect(self.tree_click)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.tree_menu)
-        side.addWidget(self.tree, 3)
-        head, h = row("paneHead", 36, 14)
-        h.addWidget(label("アウトライン", "section"))
+        exp.addWidget(self.tree, 3)
+        head, h = row("paneHead", 30, 12)
+        h.addWidget(label("アウトライン", "sub"))
         h.addStretch()
-        side.addWidget(head)
+        exp.addWidget(head)
         self.outline = QListWidget()
         self.outline.itemClicked.connect(self.jump_heading)
-        side.addWidget(self.outline, 2)
+        exp.addWidget(self.outline, 2)
+        self.side_stack.addWidget(explorer_page)
+        self.git_panel = GitPanel(self)
+        self.git_panel.noteCommitFillRequested.connect(self.fill_note_commit_message)
+        self.git_panel.statusMessage.connect(lambda msg: self.info.setText(msg))
+        self.side_stack.addWidget(self.git_panel)
         middle, mid = pane("base")
         self.split.addWidget(middle)
-        head, h = row("paneHead", 42, 12)
-        tool(h, "panel-left", "エクスプローラーを切り替え", self.toggle_side)
+        self.editor_head, h = row("paneHead", 34, 10)
+        tool(h, "panel-left", "サイドバーを切り替え", self.toggle_side)
         self.filename = label("ソース", "section")
         h.addWidget(self.filename, 1)
         self.save_state = label("", "sub")
         h.addWidget(self.save_state)
-        mid.addWidget(head)
+        mid.addWidget(self.editor_head)
         self.editor = Editor()
         self.editor.setObjectName("source")
         mid.addWidget(self.editor)
@@ -245,7 +296,7 @@ class Window(QMainWindow):
         self.editor.lostFocus.connect(self.blur_save)
         self.preview_pane, prev = pane("preview")
         self.split.addWidget(self.preview_pane)
-        head, h = row("paneHead", 42)
+        self.preview_head, h = row("paneHead", 34, 10)
         tool(h, "eye", "プレビューを更新", self.compile)
         h.addWidget(label("プレビュー", "section"))
         h.addStretch()
@@ -255,13 +306,13 @@ class Window(QMainWindow):
         self.zoom_btn.clicked.connect(lambda: self.set_zoom("幅に合わせる"))
         h.addWidget(self.zoom_btn)
         tool(h, "plus", "拡大", lambda: self.zoom(1.15))
-        prev.addWidget(head)
+        prev.addWidget(self.preview_head)
         self.pdf = QPdfDocument(self)
         self.view = PreviewView()
         self.view.sourceRequested.connect(self.jump_to_source)
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
-        self.view.setDocumentMargins(QMargins(20, 18, 20, 18))
-        self.view.setPageSpacing(12)
+        self.view.setDocumentMargins(QMargins(24, 20, 24, 20))
+        self.view.setPageSpacing(14)
         self.view.setStyleSheet(f"QPdfView {{border: none; background: {CANVAS};}}")
         palette = self.view.palette()
         palette.setColor(QPalette.Dark, QColor(CANVAS))
@@ -278,15 +329,16 @@ class Window(QMainWindow):
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 1)
-        self.info = label("準備中")
-        self.position = label("")
-        self.pages = label("")
+        self.info = label("準備中", "sub")
+        self.position = label("", "sub")
+        self.pages = label("", "sub")
         self.statusBar().addWidget(self.info, 1)
-        for widget in (self.position, label("   UTF-8   "), self.pages):
+        for widget in (self.position, self.pages):
             self.statusBar().addPermanentWidget(widget)
         self.menus()
 
     def menus(self):
+        self.theme_actions = {}
         groups = {
             "ファイル": [("新規ファイル…", "Ctrl+N", self.new_file), ("ファイルを開く…", "Ctrl+O", self.open_file),
                       ("フォルダーを開く…", "Ctrl+Shift+O", self.open_folder), ("保存", "Ctrl+S", self.save),
@@ -298,7 +350,9 @@ class Window(QMainWindow):
                    ("斜体", "Ctrl+I", lambda: self.wrap("_")), ("数式…", "Alt+M", self.math),
                    ("表…", "Alt+T", self.table), ("画像…", "", self.image_file), ("手書き図…", "Alt+D", self.sketch)],
             "表示": [("エクスプローラー", "Ctrl+Shift+B", self.toggle_side),
+                   ("Git", "Ctrl+Shift+G", self.toggle_git_pane),
                    ("プレビュー", "Ctrl+Shift+P", lambda: self.preview_pane.setVisible(self.preview_pane.isHidden())),
+                   ("Zen モード", "F11", self.toggle_zen_mode),
                    ("幅に合わせる", "", lambda: self.set_zoom("幅に合わせる")), ("ページ全体", "", lambda: self.set_zoom("ページ全体"))],
             "文書": [("コンパイル", "F5", self.compile), ("typ-hl テーマ設定…", "", self.hl_theme)]}
         for name, entries in groups.items():
@@ -312,12 +366,107 @@ class Window(QMainWindow):
                 action.triggered.connect(lambda checked=False, callback=fn: callback())
                 menu.addAction(action)
                 self.addAction(action)
+            if name == "表示":
+                menu.addSeparator()
+                palette_menu = menu.addMenu("カラーパレット")
+                group = QActionGroup(self)
+                group.setExclusive(True)
+                for theme_name in THEMES:
+                    action = QAction(theme_name, self, checkable=True)
+                    action.triggered.connect(lambda checked=False, t=theme_name: self.set_theme(t))
+                    group.addAction(action)
+                    palette_menu.addAction(action)
+                    self.theme_actions[theme_name] = action
 
     def message(self, text):
         QMessageBox.warning(self, "Sumi", str(text))
 
+    def set_theme(self, theme_name):
+        if theme_name not in THEMES:
+            return
+        self.global_prefs["theme"] = theme_name
+        self.settings.setValue("prefs/theme", theme_name)
+        self.prefs = self.global_prefs | self.overrides
+        self.prefs["theme"] = theme_name
+        self.apply_prefs()
+
+    def toggle_zen_mode(self):
+        self.set_zen_mode(not self.zen_mode)
+
+    def set_zen_mode(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.zen_mode:
+            return
+        self.zen_mode = enabled
+        if enabled:
+            self._zen_restore = (not self.sidebar.isHidden(), not self.preview_pane.isHidden())
+            self.top_bar.hide()
+            self.sidebar.hide()
+            self.editor_head.hide()
+            self.preview_head.hide()
+            self.statusBar().hide()
+            self.zen_bar.show()
+            self.editor.zen_padding = 48
+        else:
+            side_visible, prev_visible = self._zen_restore
+            self.zen_bar.hide()
+            self.top_bar.show()
+            self.editor_head.show()
+            self.preview_head.show()
+            self.statusBar().show()
+            self.sidebar.setVisible(side_visible)
+            self.preview_pane.setVisible(prev_visible)
+            self.editor.zen_padding = 0
+        self.editor.update_gutter()
+        self.editor.setFocus()
+
     def toggle_side(self):
         self.sidebar.setVisible(self.sidebar.isHidden())
+
+    def set_side_mode(self, mode):
+        is_git = mode == "git"
+        self.side_stack.setCurrentIndex(1 if is_git else 0)
+        self.explorer_tab_btn.setChecked(not is_git)
+        self.git_tab_btn.setChecked(is_git)
+        self.new_file_side_btn.setVisible(not is_git)
+        if self.sidebar.isHidden():
+            self.sidebar.show()
+        if is_git:
+            self.git_panel.refresh()
+
+    def toggle_git_pane(self):
+        if not self.sidebar.isHidden() and self.side_stack.currentIndex() == 1:
+            self.sidebar.hide()
+        else:
+            self.set_side_mode("git")
+
+    def _note_metadata_map(self):
+        try:
+            raw = json.loads(self.settings.value("notes/metadata", "{}"))
+            return raw if isinstance(raw, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def _record_note_metadata(self, path: Path, *, subject_slug: str, subject_name: str, note_date: date, period: int):
+        data = self._note_metadata_map()
+        data[str(path.resolve())] = {
+            "subject": subject_slug,
+            "subject_name": subject_name,
+            "date": note_date.isoformat(),
+            "period": period,
+        }
+        self.settings.setValue("notes/metadata", json.dumps(data, ensure_ascii=False))
+
+    def update_git_note_mode(self):
+        note_mode = bool(self.sketch_preferences().values.get("note_mode", False))
+        self.git_panel.set_note_mode(note_mode, self.path is not None)
+
+    def fill_note_commit_message(self):
+        if not self.path:
+            return
+        stored = self._note_metadata_map().get(str(self.path.resolve()))
+        note_date, period = infer_note_metadata(self.path, self.editor.toPlainText(), stored)
+        self.git_panel.set_commit_message(format_note_commit_message(note_date, period))
 
     def set_project(self, root, path=None, *, check_changes=True):
         root = Path(root).resolve()
@@ -333,6 +482,8 @@ class Window(QMainWindow):
         self.settings.setValue("root", str(root))
         if path:
             self.tree.setCurrentIndex(self.model.index(str(path)))
+        self.git_panel.set_root(root)
+        self.update_git_note_mode()
 
     def load_file(self, path, root=None):
         data, text = None, ""
@@ -360,7 +511,9 @@ class Window(QMainWindow):
         self.loading = False
         self.timer.stop()
         self.clear_preview()
-        self.filename.setText(path.name if path else "ソース")
+        title = path.name if path else "ソース"
+        self.filename.setText(title)
+        self.zen_filename.setText(title)
         self.save_state.setText("保存済み" if path else "")
         self.setWindowTitle(f"{path.name if path else self.root.name} — Sumi")
         if path:
@@ -370,6 +523,7 @@ class Window(QMainWindow):
         else:
             self.info.setText("文書を開いてください")
         self.outline_update()
+        self.update_git_note_mode()
         return True
 
     def leave(self):
@@ -459,23 +613,120 @@ class Window(QMainWindow):
         sketch_prefs = self.sketch_preferences()
         note = QCheckBox("ノートモード")
         layout.addWidget(note, layout.rowCount(), 0, 1, layout.columnCount())
+
+        note_panel = QWidget(dialog)
+        note_panel.setObjectName("noteOptionsPanel")
+        note_form = QFormLayout(note_panel)
+        note_form.setContentsMargins(16, 4, 4, 4)
+        note_form.setSpacing(6)
+
+        presets, preset_error = load_presets(self.root)
+        subject_combo = QComboBox(note_panel)
+        subject_combo.setObjectName("noteSubjectCombo")
+        for preset in presets:
+            subject_combo.addItem(preset.display, preset)
+        note_form.addRow("科目 (必須)", subject_combo)
+
+        period_combo = QComboBox(note_panel)
+        period_combo.setObjectName("notePeriodCombo")
+        for p in PERIODS:
+            period_combo.addItem(f"{p}限", p)
+        note_form.addRow("時限 (必須)", period_combo)
+
+        today = jst_today()
+        date_edit = QDateEdit(QDate(today.year, today.month, today.day), note_panel)
+        date_edit.setObjectName("noteDateEdit")
+        date_edit.setCalendarPopup(True)
+        date_edit.setDisplayFormat("yyyy-MM-dd")
+        note_form.addRow("日付 (必須)", date_edit)
+
+        note_preview = label("", "sub")
+        note_preview.setWordWrap(True)
+        note_form.addRow("作成先", note_preview)
+
+        layout.addWidget(note_panel, layout.rowCount(), 0, 1, layout.columnCount())
+        note_panel.hide()
+
         filename = dialog.findChild(QLineEdit, "fileNameEdit")
         suggested = ""
-        def suggest(*_):
+
+        def selected_date():
+            qdate = date_edit.date()
+            return date(qdate.year(), qdate.month(), qdate.day())
+
+        def sync_note_ui(*_):
             nonlocal suggested
-            if filename.text() and filename.text() != suggested:
-                return
-            suggested = note_filename(Path(dialog.directory().absolutePath())) if note.isChecked() else ""
-            filename.setText(suggested)
-        note.toggled.connect(suggest)
-        dialog.directoryEntered.connect(suggest)
+            enabled = note.isChecked()
+            note_panel.setVisible(enabled)
+            if enabled:
+                preset = subject_combo.currentData()
+                if preset is not None:
+                    _, _, target_file = note_paths(self.root, preset.slug, selected_date())
+                    rel = target_file.relative_to(self.root).as_posix()
+                    note_preview.setText(f"{rel}（assets/ を同時作成）")
+                    next_name = target_file.name
+                else:
+                    note_preview.setText(preset_error or "presets.json に科目を登録してください。")
+                    next_name = "note.typ"
+                if not filename.text() or filename.text() == suggested:
+                    suggested = next_name
+                    filename.setText(suggested)
+            else:
+                if filename.text() == suggested:
+                    filename.setText("")
+                suggested = ""
+            dialog.adjustSize()
+
+        note.toggled.connect(sync_note_ui)
+        subject_combo.currentIndexChanged.connect(sync_note_ui)
+        date_edit.dateChanged.connect(sync_note_ui)
         note.setChecked(sketch_prefs.values["note_mode"])
+        sync_note_ui()
+
         accepted = dialog.exec()
         sketch_prefs.set("note_mode", note.isChecked())
+        self.update_git_note_mode()
         if not accepted:
             return
         if not self.leave():
             return
+
+        if note.isChecked():
+            preset = subject_combo.currentData()
+            if preset is None:
+                self.message(preset_error or "科目を選択してください。")
+                return
+            period = period_combo.currentData()
+            note_date = selected_date()
+            try:
+                body = None
+                if template.isChecked():
+                    template_path = self.root / "template.typ"
+                    if not template_path.is_file():
+                        raise ValueError("プロジェクトルートに template.typ がありません。")
+                    body = template_path.read_text(encoding="utf-8-sig")
+                path = create_note(
+                    self.root,
+                    subject=preset,
+                    period=period,
+                    note_date=note_date,
+                    template=body,
+                    use_hl=box.isChecked(),
+                )
+                self._record_note_metadata(
+                    path,
+                    subject_slug=preset.slug,
+                    subject_name=preset.name,
+                    note_date=note_date,
+                    period=period,
+                )
+                self.set_project(self.root, path, check_changes=False)
+                self.tree.expand(self.model.index(str(path.parent.parent)))
+                self.tree.expand(self.model.index(str(path.parent)))
+            except (OSError, ValueError) as exc:
+                self.message(exc)
+            return
+
         path = Path(dialog.selectedFiles()[0]).resolve()
         root = self.root if path.is_relative_to(self.root) else path.parent
         try:
@@ -559,6 +810,8 @@ class Window(QMainWindow):
             self.save_state.setToolTip(format_error)
             if self.prefs["compile"]:
                 self.compile()
+            if self.side_stack.currentIndex() == 1:
+                self.git_panel.refresh()
             return True
         except OSError as exc:
             self.info.setText(f"保存失敗  {exc}")
@@ -876,6 +1129,15 @@ class Window(QMainWindow):
 
     def apply_prefs(self):
         p = self.prefs
+        theme_name = p.get("theme") if p.get("theme") in THEMES else DEFAULTS["theme"]
+        theme = apply_theme(QApplication.instance(), theme_name)
+        for name, action in self.theme_actions.items():
+            action.setChecked(name == theme_name)
+        canvas = theme["canvas"]
+        self.view.setStyleSheet(f"QPdfView {{border: none; background: {canvas};}}")
+        palette = self.view.palette()
+        palette.setColor(QPalette.Dark, QColor(canvas))
+        self.view.setPalette(palette)
         self.apply_sketch_bindings(self.sketch_preferences())
         self.editor.setFont(QFont(p["font"], p["size"]))
         self.editor.setTabStopDistance(self.editor.fontMetrics().horizontalAdvance(" ") * p["tab"])
@@ -883,7 +1145,10 @@ class Window(QMainWindow):
         self.editor.auto_indent, self.editor.suggestions = p["indent"], p["completion"]
         self.editor.setLineWrapMode(QPlainTextEdit.WidgetWidth if p["wrap"] else QPlainTextEdit.NoWrap)
         self.editor.guides = p["guides"]
-        self.editor.set_paper(PAPERS[p["paper"]], dark=p["paper"] == "墨")
+        if p["paper"] == "墨":
+            self.editor.set_paper(theme["base"], dark=theme["dark"], theme=theme)
+        else:
+            self.editor.set_paper(PAPERS[p["paper"]], dark=False, theme=theme)
         self.editor.update_gutter()
         self.set_zoom(p["zoom"])
         self.timer.stop()
@@ -894,6 +1159,7 @@ class Window(QMainWindow):
             return
         self.timer.stop()
         self.queue.stop()
+        self.git_panel.stop()
         for job in self.exports:
             job.stop()
         self.settings.setValue("geometry", self.saveGeometry())

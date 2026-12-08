@@ -355,24 +355,26 @@ class TableDialog(QDialog):
         return result
 
 
+from .style import DEFAULT_THEME
+
 DEFAULTS = dict(font="Consolas" if os.name == "nt" else "DejaVu Sans Mono",
     size=13, tab=2, guides=True, numbers=True, wrap=True, indent=True, completion=True,
     live=True, delay=450, autosave=True, format=True, compile=True, width=88,
-    paper="墨", hl=False, zoom="幅に合わせる")
+    paper="墨", theme=DEFAULT_THEME, hl=False, zoom="幅に合わせる")
 
 
 class SettingsDialog(QDialog):
     def __init__(self, prefs, parent=None):
         super().__init__(parent)
         self.setWindowTitle("環境設定")
-        self.resize(470, 360)
+        self.resize(470, 380)
         outer = QVBoxLayout(self)
         tabs = QTabWidget()
         outer.addWidget(tabs)
         self.widgets = {}
         groups = [
             ("エディター", [("font", "フォント"), ("size", "文字サイズ (pt)"), ("tab", "タブ幅"),
-             ("numbers", "行番号"), ("wrap", "長い行の折り返し"), ("indent", "自動インデント"), ("guides", "インデントガイド"), ("completion", "入力時の補完"), ("paper", "原稿エディターの背景")]),
+             ("numbers", "行番号"), ("wrap", "長い行の折り返し"), ("indent", "自動インデント"), ("guides", "インデントガイド"), ("completion", "入力時の補完"), ("theme", "カラーパレット"), ("paper", "原稿エディターの背景")]),
             ("プレビュー", [("live", "入力時に自動更新"), ("delay", "更新までの待機 (ms)"), ("zoom", "初期倍率")]),
             ("ファイル", [("autosave", "フォーカスを外したときに保存"), ("format", "保存時に Typstyle で整形"),
              ("width", "整形の行幅"), ("compile", "保存時にコンパイル"), ("hl", "新規文書で typ-hl を既定にする")])]
@@ -388,7 +390,7 @@ class SettingsDialog(QDialog):
                 elif key == "font":
                     box = QFontComboBox()
                     box.setCurrentFont(QFont(value))
-                elif key in ("paper", "zoom"):
+                elif key in ("paper", "zoom", "theme"):
                     box = QComboBox()
                     box.addItems(CHOICES[key])
                     box.setCurrentText(value)

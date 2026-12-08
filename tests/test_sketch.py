@@ -400,29 +400,44 @@ class SketchTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), old)
 
     def test_note_dialog_remembers_choice_and_keeps_custom_template_name(self):
+        from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QComboBox, QDateEdit, QWidget
         with patch("sumi.window.QSettings", return_value=self.settings):
             window = Window(self.path)
         self.addCleanup(window.close)
-        (self.root / "template.typ").write_text("授業", encoding="utf-8")
+        (self.root / "presets.json").write_text(
+            '{"subjects": [{"name": "数学", "slug": "math"}, {"name": "物理", "slug": "physics"}]}',
+            encoding="utf-8",
+        )
+        (self.root / "template.typ").write_text(
+            "= {{subject_name}} ({{subject}}) {{date}} {{period_label}}\n",
+            encoding="utf-8",
+        )
         seen = []
 
         def choose():
             dialog = self.app.activeModalWidget()
             note = next(b for b in dialog.findChildren(QCheckBox) if b.text() == "ノートモード")
-            field = dialog.findChild(QLineEdit, "fileNameEdit")
+            panel = dialog.findChild(QWidget, "noteOptionsPanel")
+            subject = dialog.findChild(QComboBox, "noteSubjectCombo")
+            period = dialog.findChild(QComboBox, "notePeriodCombo")
+            date_edit = dialog.findChild(QDateEdit, "noteDateEdit")
             note.setChecked(True)
-            seen.append(field.text())
-            field.setText("物理.typ")
-            note.setChecked(False)
-            note.setChecked(True)
-            seen.append(field.text())
+            seen.append(panel.isVisible())
+            seen.append([subject.itemText(i) for i in range(subject.count())])
+            subject.setCurrentIndex(1)
+            period.setCurrentIndex(2)
+            date_edit.setDate(QDate(2026, 12, 8))
             dialog.accept()
 
         QTimer.singleShot(40, choose)
         window.new_file()
-        self.assertEqual(seen, [note_filename(self.root), "物理.typ"])
+        self.assertEqual(seen, [True, ["数学(math)", "物理(physics)"]])
         self.assertTrue(Preferences(self.settings, {}).values["note_mode"])
-        self.assertEqual((self.root / "物理.typ").read_text(encoding="utf-8"), "授業")
+        created = self.root / "physics" / "2026-12-08" / "physics.typ"
+        self.assertTrue(created.is_file())
+        self.assertTrue((self.root / "physics" / "2026-12-08" / "assets").is_dir())
+        self.assertEqual(created.read_text(encoding="utf-8"), "= 物理 (physics) 2026-12-08 3限\n")
 
     def test_note_suggestions_and_partial_settings(self):
         day = date(2026, 12, 3)
