@@ -428,7 +428,9 @@ class Editor(QPlainTextEdit):
         if key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
             self.clear_multi_cursors()
             return False
-        if event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo):
+        if event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo) or (
+            key == Qt.Key_Y and mods == Qt.ControlModifier
+        ):
             self.clear_multi_cursors()
             return False
         if key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End):

@@ -9,9 +9,9 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import (Qt, QBuffer, QByteArray, QDate, QIODevice, QSettings, QSize, QMargins,
+from PySide6.QtCore import (Qt, QBuffer, QByteArray, QDate, QIODevice, QMimeData, QSettings, QSize, QMargins,
                             QTimer, QStandardPaths, QUrl)
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QPalette, QKeySequence, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QPalette, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog,
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QF
     QListWidgetItem, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPlainTextEdit, QPushButton,
     QSplitter, QStackedWidget, QToolButton, QTreeView, QVBoxLayout, QWidget)
 
-from .core import ASSETS, Formatter, atomic_write, install_highlighter, math_span, new_source
+from .core import ASSETS, Formatter, atomic_write, copy_entry, install_highlighter, math_span, move_entry, new_source
 from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, ThemeDialog
 from .editor import Editor
 from .git_panel import GitPanel
@@ -28,7 +28,7 @@ from .notes import (PERIODS, create_note, format_note_commit_message, infer_note
                     jst_today, load_presets, note_paths)
 from .preview import PreviewView
 from .style import CANVAS, PAPERS, THEMES, apply_theme, get_theme
-from .project import project_preferences
+from .project import DEFAULT_SHORTCUTS, project_preferences, validate_shortcuts
 from .tables import table_span
 from .sketch.dialog import SketchDialog
 from .sketch.pen_buttons import PenButtons
@@ -115,7 +115,8 @@ class Window(QMainWindow):
                 self.settings.remove("prefs/paper")
             self.settings.setValue("appearance/dark-default", True)
         self.prefs = {k: self.settings.value("prefs/" + k, v, type=type(v)) for k, v in DEFAULTS.items()}
-        self.global_prefs = self.prefs.copy()
+        self.prefs["shortcuts"] = self._load_shortcuts()
+        self.global_prefs = {**self.prefs, "shortcuts": dict(self.prefs["shortcuts"])}
         self.overrides = {}
         self.path = self.root = self.original = self.formatter = None
         self.loading = self.saving = self.editing_dialog = self.deferred_save = False
@@ -261,6 +262,18 @@ class Window(QMainWindow):
         self.tree.activated.connect(self.tree_click)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.tree_menu)
+        self._tree_clipboard: tuple[str, Path] | None = None
+        for seq, fn in [
+            (QKeySequence.Copy, self.copy_selected_tree_path),
+            (QKeySequence.Cut, self.cut_selected_tree_path),
+            (QKeySequence.Paste, self.paste_into_selected_tree_dir),
+            ("Ctrl+D", self.duplicate_selected_tree_path),
+            ("F2", self.rename_selected_tree_path),
+            (QKeySequence.Delete, self.delete_selected_tree_path),
+        ]:
+            shortcut = QShortcut(QKeySequence(seq), self.tree)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(fn)
         exp.addWidget(self.tree, 3)
         head, h = row("paneHead", 30, 12)
         h.addWidget(label("アウトライン", "sub"))
@@ -337,32 +350,75 @@ class Window(QMainWindow):
             self.statusBar().addPermanentWidget(widget)
         self.menus()
 
+    def _load_shortcuts(self):
+        try:
+            raw = json.loads(self.settings.value("prefs/shortcuts", "{}"))
+        except (TypeError, ValueError):
+            raw = {}
+        valid, _ = validate_shortcuts(raw)
+        return DEFAULT_SHORTCUTS | valid
+
+    def _merged_prefs(self):
+        merged = self.global_prefs | self.overrides
+        merged["shortcuts"] = (
+            DEFAULT_SHORTCUTS
+            | self.global_prefs.get("shortcuts", {})
+            | self.overrides.get("shortcuts", {})
+        )
+        return merged
+
     def menus(self):
         self.theme_actions = {}
+        self.menu_actions = {}
         groups = {
-            "ファイル": [("新規ファイル…", "Ctrl+N", self.new_file), ("ファイルを開く…", "Ctrl+O", self.open_file),
-                      ("フォルダーを開く…", "Ctrl+Shift+O", self.open_folder), ("保存", "Ctrl+S", self.save),
-                      ("PDF 書き出し…", "Ctrl+Shift+E", self.export_pdf), ("終了", "Ctrl+Q", self.close)],
-            "編集": [("元に戻す", "Ctrl+Z", self.editor.undo), ("やり直す", "Ctrl+Shift+Z", self.editor.redo),
-                   ("検索…", "Ctrl+F", self.find), ("文書を整形", "Ctrl+Shift+I", self.format_document),
-                   ("環境設定…", "Ctrl+,", self.preferences)],
-            "挿入": [("見出し", "", self.heading), ("太字", "Ctrl+B", lambda: self.wrap("*")),
-                   ("斜体", "Ctrl+I", lambda: self.wrap("_")), ("数式…", "Alt+M", self.math),
-                   ("表…", "Alt+T", self.table), ("画像…", "", self.image_file), ("手書き図…", "Alt+D", self.sketch)],
-            "表示": [("エクスプローラー", "Ctrl+Shift+B", self.toggle_side),
-                   ("Git", "Ctrl+Shift+G", self.toggle_git_pane),
-                   ("プレビュー", "Ctrl+Shift+P", lambda: self.preview_pane.setVisible(self.preview_pane.isHidden())),
-                   ("Zen モード", "F11", self.toggle_zen_mode),
-                   ("幅に合わせる", "", lambda: self.set_zoom("幅に合わせる")), ("ページ全体", "", lambda: self.set_zoom("ページ全体"))],
-            "文書": [("コンパイル", "F5", self.compile), ("typ-hl テーマ設定…", "", self.hl_theme)]}
+            "ファイル": [
+                ("new_file", "新規ファイル…", self.new_file),
+                ("open_file", "ファイルを開く…", self.open_file),
+                ("open_folder", "フォルダーを開く…", self.open_folder),
+                ("save", "保存", self.save),
+                ("export_pdf", "PDF 書き出し…", self.export_pdf),
+                ("quit", "終了", self.close),
+            ],
+            "編集": [
+                ("undo", "元に戻す", self.editor.undo),
+                ("redo", "やり直す", self.editor.redo),
+                ("find", "検索…", self.find),
+                ("format", "文書を整形", self.format_document),
+                ("preferences", "環境設定…", self.preferences),
+            ],
+            "挿入": [
+                (None, "見出し", self.heading),
+                ("bold", "太字", lambda: self.wrap("*")),
+                ("italic", "斜体", lambda: self.wrap("_")),
+                ("math", "数式…", self.math),
+                ("table", "表…", self.table),
+                (None, "画像…", self.image_file),
+                (None, "手書き図…", self.sketch),
+            ],
+            "表示": [
+                ("toggle_side", "エクスプローラー", self.toggle_side),
+                ("toggle_git", "Git", self.toggle_git_pane),
+                ("toggle_preview", "プレビュー", lambda: self.preview_pane.setVisible(self.preview_pane.isHidden())),
+                ("zen_mode", "Zen モード", self.toggle_zen_mode),
+                (None, "幅に合わせる", lambda: self.set_zoom("幅に合わせる")),
+                (None, "ページ全体", lambda: self.set_zoom("ページ全体")),
+            ],
+            "文書": [
+                ("compile", "コンパイル", self.compile),
+                (None, "typ-hl テーマ設定…", self.hl_theme),
+            ],
+        }
         for name, entries in groups.items():
             menu = self.menu.addMenu(name)
-            for title, shortcut, fn in entries:
+            for key, title, fn in entries:
                 action = QAction(title, self)
                 if fn == self.sketch:
                     self.sketch_action = action
-                if shortcut:
-                    action.setShortcut(QKeySequence(shortcut))
+                if key is not None:
+                    self.menu_actions[key] = action
+                    seq = self.prefs["shortcuts"].get(key, DEFAULT_SHORTCUTS[key])
+                    if seq:
+                        action.setShortcut(QKeySequence(seq))
                 action.triggered.connect(lambda checked=False, callback=fn: callback())
                 menu.addAction(action)
                 self.addAction(action)
@@ -386,7 +442,7 @@ class Window(QMainWindow):
             return
         self.global_prefs["theme"] = theme_name
         self.settings.setValue("prefs/theme", theme_name)
-        self.prefs = self.global_prefs | self.overrides
+        self.prefs = self._merged_prefs()
         self.prefs["theme"] = theme_name
         self.apply_prefs()
 
@@ -497,7 +553,7 @@ class Window(QMainWindow):
         if root is not None:
             self.root = root
             self.overrides, errors = project_preferences(root, DEFAULTS)
-            self.prefs = self.global_prefs | self.overrides
+            self.prefs = self._merged_prefs()
             self.apply_prefs()
             if errors:
                 self.message("sumi.json の設定を読み込めませんでした: " + ", ".join(errors))
@@ -540,18 +596,195 @@ class Window(QMainWindow):
         if path != self.path and path.is_file() and path.suffix.lower() == ".typ" and self.leave():
             self.load_file(path)
 
+    def _selected_tree_path(self) -> Path | None:
+        index = self.tree.currentIndex()
+        if not index.isValid():
+            return None
+        raw = self.model.filePath(index)
+        return Path(raw).resolve() if raw else None
+
+    def _clipboard_file_paths(self) -> list[Path]:
+        mime = QApplication.clipboard().mimeData()
+        if mime is None or not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            if url.isLocalFile():
+                local = Path(url.toLocalFile())
+                if local.exists():
+                    paths.append(local.resolve())
+        return paths
+
+    def _has_pasteable_files(self) -> bool:
+        if self._tree_clipboard is not None and self._tree_clipboard[1].exists():
+            return True
+        return bool(self._clipboard_file_paths())
+
+    def _select_tree_path(self, path: Path):
+        if path.parent.exists():
+            self.tree.expand(self.model.index(str(path.parent)))
+        idx = self.model.index(str(path))
+        if idx.isValid():
+            self.tree.setCurrentIndex(idx)
+
+    def _refresh_after_fs_change(self):
+        if self.side_stack.currentIndex() == 1:
+            self.git_panel.refresh()
+
     def tree_menu(self, pos):
         index = self.tree.indexAt(pos)
-        path = Path(self.model.filePath(index)) if index.isValid() else self.root
+        path = Path(self.model.filePath(index)).resolve() if index.isValid() else self.root
         parent = path if path.is_dir() else path.parent
         menu = QMenu(self)
         menu.addAction("新規ファイル…", lambda: self.new_file(parent))
         menu.addAction("新規フォルダー…", lambda: self.new_folder(parent))
+        menu.addSeparator()
+        if index.isValid():
+            menu.addAction("コピー\tCtrl+C", lambda: self.copy_path(path))
+            menu.addAction("切り取り\tCtrl+X", lambda: self.cut_path(path))
+            menu.addAction("複製\tCtrl+D", lambda: self.duplicate_path(path))
+        paste_action = menu.addAction("貼り付け\tCtrl+V", lambda: self.paste_path(parent))
+        paste_action.setEnabled(self._has_pasteable_files())
         if index.isValid():
             menu.addSeparator()
-            menu.addAction("名前を変更…", lambda: self.rename_path(path))
+            menu.addAction("名前を変更…\tF2", lambda: self.rename_path(path))
+            menu.addAction("相対パスをコピー", lambda: self.copy_relative_path(path))
+            menu.addAction("削除…\tDelete", lambda: self.delete_path(path))
+        menu.addSeparator()
         menu.addAction("ファイルマネージャーで表示", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(parent))))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def copy_selected_tree_path(self):
+        if path := self._selected_tree_path():
+            self.copy_path(path)
+
+    def cut_selected_tree_path(self):
+        if path := self._selected_tree_path():
+            self.cut_path(path)
+
+    def paste_into_selected_tree_dir(self):
+        path = self._selected_tree_path() or self.root
+        if path is not None:
+            self.paste_path(path if path.is_dir() else path.parent)
+
+    def duplicate_selected_tree_path(self):
+        if path := self._selected_tree_path():
+            self.duplicate_path(path)
+
+    def rename_selected_tree_path(self):
+        if path := self._selected_tree_path():
+            self.rename_path(path)
+
+    def delete_selected_tree_path(self):
+        if path := self._selected_tree_path():
+            self.delete_path(path)
+
+    def _set_file_clipboard(self, mode: str, path: Path):
+        resolved = path.resolve()
+        self._tree_clipboard = (mode, resolved)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(resolved))])
+        QApplication.clipboard().setMimeData(mime)
+
+    def copy_path(self, path: Path):
+        if not path.exists():
+            return
+        self._set_file_clipboard("copy", path)
+        self.info.setText(f"コピーしました: {path.name}")
+
+    def cut_path(self, path: Path):
+        if not path.exists() or (self.root and path.resolve() == self.root):
+            return
+        self._set_file_clipboard("cut", path)
+        self.info.setText(f"切り取りました: {path.name}")
+
+    def paste_path(self, directory: Path):
+        dest_dir = directory.resolve()
+        if not dest_dir.is_dir():
+            return
+        try:
+            if self._tree_clipboard is not None and self._tree_clipboard[1].exists():
+                mode, src = self._tree_clipboard
+                if mode == "cut":
+                    active = self.path is not None and self.path.is_relative_to(src)
+                    if active and not self.leave():
+                        return
+                    dest = move_entry(src, dest_dir)
+                    self._tree_clipboard = None
+                    if active and dest != src:
+                        moved = dest / self.path.relative_to(src)
+                        self.load_file(moved if moved.suffix.lower() == ".typ" else None)
+                    elif self.path:
+                        self.compile()
+                    self._select_tree_path(dest)
+                    self.info.setText(f"移動しました: {dest.name}")
+                else:
+                    dest = copy_entry(src, dest_dir)
+                    self._select_tree_path(dest)
+                    self.info.setText(f"貼り付けました: {dest.name}")
+                self._refresh_after_fs_change()
+                return
+
+            external = self._clipboard_file_paths()
+            if not external:
+                return
+            last = None
+            for src in external:
+                last = copy_entry(src, dest_dir)
+            if last is not None:
+                self._select_tree_path(last)
+                self.info.setText(f"貼り付けました: {last.name}")
+            self._refresh_after_fs_change()
+        except (OSError, ValueError) as exc:
+            self.message(exc)
+
+    def duplicate_path(self, path: Path):
+        if not path.exists() or (self.root and path.resolve() == self.root):
+            return
+        try:
+            dest = copy_entry(path, path.parent)
+            self._select_tree_path(dest)
+            self.info.setText(f"複製しました: {dest.name}")
+            self._refresh_after_fs_change()
+        except (OSError, ValueError) as exc:
+            self.message(exc)
+
+    def copy_relative_path(self, path: Path):
+        resolved = path.resolve()
+        rel = resolved.relative_to(self.root).as_posix() if self.root and resolved.is_relative_to(self.root) else resolved.name
+        QApplication.clipboard().setText(rel)
+        self.info.setText(f"パスをコピーしました: {rel}")
+
+    def delete_path(self, path: Path):
+        resolved = path.resolve()
+        if not resolved.exists() or (self.root and resolved == self.root):
+            return
+        choice = QMessageBox.question(
+            self,
+            "削除の確認",
+            f"{resolved.name} を削除しますか？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if choice != QMessageBox.Yes:
+            return
+        active = self.path is not None and self.path.is_relative_to(resolved)
+        try:
+            if active:
+                self.editor.document().setModified(False)
+                self.load_file(None)
+            if resolved.is_dir():
+                shutil.rmtree(resolved)
+            else:
+                resolved.unlink()
+            if self._tree_clipboard is not None and self._tree_clipboard[1].is_relative_to(resolved):
+                self._tree_clipboard = None
+            if self.path:
+                self.compile()
+            self.info.setText(f"削除しました: {resolved.name}")
+            self._refresh_after_fs_change()
+        except OSError as exc:
+            self.message(exc)
 
     def rename_path(self, path):
         name, ok = QInputDialog.getText(self, "名前を変更", "新しい名前", text=path.name)
@@ -574,6 +807,7 @@ class Window(QMainWindow):
                 self.load_file(moved if moved.suffix.lower() == ".typ" else None)
             elif self.path:
                 self.compile()
+            self._refresh_after_fs_change()
         except OSError as exc:
             self.message(exc)
 
@@ -1116,9 +1350,12 @@ class Window(QMainWindow):
         dialog = SettingsDialog(self.global_prefs, self)
         if dialog.exec():
             self.global_prefs = dialog.values()
-            self.prefs = self.global_prefs | self.overrides
+            self.prefs = self._merged_prefs()
             for k, v in self.global_prefs.items():
-                self.settings.setValue("prefs/" + k, v)
+                if k == "shortcuts":
+                    self.settings.setValue("prefs/shortcuts", json.dumps(v, ensure_ascii=False))
+                else:
+                    self.settings.setValue("prefs/" + k, v)
             self.apply_prefs()
             if self.prefs["live"]:
                 self.compile()
@@ -1133,6 +1370,9 @@ class Window(QMainWindow):
         theme = apply_theme(QApplication.instance(), theme_name)
         for name, action in self.theme_actions.items():
             action.setChecked(name == theme_name)
+        shortcuts = DEFAULT_SHORTCUTS | p.get("shortcuts", {})
+        for key, action in self.menu_actions.items():
+            action.setShortcut(QKeySequence(shortcuts.get(key, "")))
         canvas = theme["canvas"]
         self.view.setStyleSheet(f"QPdfView {{border: none; background: {canvas};}}")
         palette = self.view.palette()

@@ -2,14 +2,15 @@ import json
 import os
 import re
 from PySide6.QtCore import Qt, QTimer, QSize, QEvent
-from PySide6.QtGui import QFont, QTextCursor, QIcon
+from PySide6.QtGui import QFont, QIcon, QKeySequence, QTextCursor
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox,
-    QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QColorDialog, QScrollArea)
+    QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
+    QPlainTextEdit, QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget, QColorDialog, QScrollArea)
 from .core import ASSETS, table_source
 from .tables import table_grid
-from .project import RANGES, CHOICES
+from .project import CHOICES, DEFAULT_SHORTCUTS, RANGES, SHORTCUT_LABELS
 from .math_palette import CATEGORIES, fill_operands, matrix
 from .editor import char_index, units
 from .jobs import RenderQueue
@@ -367,7 +368,7 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent=None):
         super().__init__(parent)
         self.setWindowTitle("環境設定")
-        self.resize(470, 380)
+        self.resize(520, 440)
         outer = QVBoxLayout(self)
         tabs = QTabWidget()
         outer.addWidget(tabs)
@@ -398,7 +399,60 @@ class SettingsDialog(QDialog):
                     box = spin(*RANGES[key], value)
                 self.widgets[key] = box
                 form.addRow(label, box)
+
+        shortcut_tab = QWidget()
+        shortcut_outer = QVBoxLayout(shortcut_tab)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        shortcut_panel = QWidget()
+        shortcut_form = QFormLayout(shortcut_panel)
+        current_shortcuts = DEFAULT_SHORTCUTS | (prefs.get("shortcuts") or {})
+        self.shortcut_widgets = {}
+        for key, label in SHORTCUT_LABELS.items():
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(6)
+            edit = QKeySequenceEdit(QKeySequence(current_shortcuts.get(key, "")))
+            edit.setMaximumSequenceLength(1)
+            clear_btn = QPushButton("クリア")
+            clear_btn.setAutoDefault(False)
+            clear_btn.clicked.connect(edit.clear)
+            row_layout.addWidget(edit, 1)
+            row_layout.addWidget(clear_btn)
+            self.shortcut_widgets[key] = edit
+            shortcut_form.addRow(label, row_widget)
+        scroll.setWidget(shortcut_panel)
+        shortcut_outer.addWidget(scroll, 1)
+        reset_row = QHBoxLayout()
+        reset_row.addStretch()
+        reset_btn = QPushButton("既定に戻す")
+        reset_btn.setAutoDefault(False)
+        reset_btn.clicked.connect(self.reset_shortcuts)
+        reset_row.addWidget(reset_btn)
+        shortcut_outer.addLayout(reset_row)
+        tabs.addTab(shortcut_tab, "ショートカット")
         buttons(self, outer, "設定を保存")
+
+    def reset_shortcuts(self):
+        for key, edit in self.shortcut_widgets.items():
+            edit.setKeySequence(QKeySequence(DEFAULT_SHORTCUTS[key]))
+
+    def accept(self):
+        seen = {}
+        for key, edit in self.shortcut_widgets.items():
+            seq = edit.keySequence().toString()
+            if not seq:
+                continue
+            if seq in seen:
+                QMessageBox.warning(
+                    self,
+                    "ショートカットの重複",
+                    f"「{SHORTCUT_LABELS[seen[seq]]}」と「{SHORTCUT_LABELS[key]}」に同じショートカット ({seq}) が割り当てられています。",
+                )
+                return
+            seen[seq] = key
+        super().accept()
 
     def values(self):
         result = {}
@@ -409,6 +463,7 @@ class SettingsDialog(QDialog):
                 result[k] = w.value()
             else:
                 result[k] = w.currentText()
+        result["shortcuts"] = {k: w.keySequence().toString() for k, w in self.shortcut_widgets.items()}
         return result
 
 
