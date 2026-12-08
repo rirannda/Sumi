@@ -141,3 +141,22 @@ Hyprland の実機結合テストは、他のタブレットを接続してい�
 実行ファイルは `dist/Sumi/` 以下に生成されます。Windows 用は Windows、Linux 用は Linux でビルドします。CI の対象はどちらも x64 です。
 
 UI は PySide6 の Qt Widgets、PDF 表示は Qt PDF、コンパイルはネイティブ Typst バインディングを使用します。整形にはローカルに同梱した Typstyle の dprint プラグインを使います。エディターとサンプルの動作にネットワーク接続は不要です。原稿が Typst Universe の未取得パッケージを参照する場合は、Typst がそのパッケージを取得します。
+
+## スマホ版（Android プレビュー）
+
+`mobile/` に Capacitor + Typst WASM ベースの Android アプリ版を収録しています。GitHub Releases のスマホ用プレビュー（`mobile-v*` タグ）から `Sumi-Android-preview.apk` をダウンロードして Android 端末にインストールできます。
+
+- **編集とプレビュー**: 構文色分け・行番号・自動括弧閉じ・クイック記号バーを備えたエディタと、日本語フォントを同梱したオフライン Typst リアルタイムプレビューを「原稿 / プレビュー / 分割」で切り替えられます。
+- **数式パレットと手書き図**: デスクトップ版と同じ 8 カテゴリの数式パレット（選択範囲の包み込み・行列挿入対応）と、タッチ・スタイラス筆圧対応の手書き図キャンバス（SVG 出力・`#image(...)` 自動挿入）を備えています。
+- **テーマと書き出し**: 4 種類のカラーパレット（墨 Zen・深苔・藍墨・和紙）と 4 種類の用紙背景色に対応し、PDF および `.typ` ソースを Android の共有シートから書き出せます。
+
+ソースからビルドする場合（Node.js 22・Java 21・Android SDK が必要）:
+
+```sh
+cd mobile
+npm ci
+npm test
+npm run android:sync
+cd android && ./gradlew assembleDebug
+```
+
