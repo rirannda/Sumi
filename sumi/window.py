@@ -542,6 +542,7 @@ class Window(QMainWindow):
         self.update_git_note_mode()
 
     def load_file(self, path, root=None):
+        path = Path(path).resolve() if path else None
         data, text = None, ""
         if path:
             try:
@@ -706,13 +707,14 @@ class Window(QMainWindow):
             if self._tree_clipboard is not None and self._tree_clipboard[1].exists():
                 mode, src = self._tree_clipboard
                 if mode == "cut":
-                    active = self.path is not None and self.path.is_relative_to(src)
+                    current = self.path.resolve() if self.path is not None else None
+                    active = current is not None and current.is_relative_to(src)
                     if active and not self.leave():
                         return
                     dest = move_entry(src, dest_dir)
                     self._tree_clipboard = None
                     if active and dest != src:
-                        moved = dest / self.path.relative_to(src)
+                        moved = dest / current.relative_to(src)
                         self.load_file(moved if moved.suffix.lower() == ".typ" else None)
                     elif self.path:
                         self.compile()
@@ -768,7 +770,8 @@ class Window(QMainWindow):
         )
         if choice != QMessageBox.Yes:
             return
-        active = self.path is not None and self.path.is_relative_to(resolved)
+        current = self.path.resolve() if self.path is not None else None
+        active = current is not None and current.is_relative_to(resolved)
         try:
             if active:
                 self.editor.document().setModified(False)
@@ -787,23 +790,25 @@ class Window(QMainWindow):
             self.message(exc)
 
     def rename_path(self, path):
-        name, ok = QInputDialog.getText(self, "名前を変更", "新しい名前", text=path.name)
-        if not ok or name == path.name:
+        resolved = Path(path).resolve()
+        name, ok = QInputDialog.getText(self, "名前を変更", "新しい名前", text=resolved.name)
+        if not ok or name == resolved.name:
             return
         if not name or name in (".", "..") or Path(name).name != name:
             self.message("ファイル名を入力してください。")
             return
-        dest = path.with_name(name)
+        dest = resolved.with_name(name)
         if dest.exists():
             self.message("同名のファイルがあります。")
             return
-        active = self.path is not None and self.path.is_relative_to(path)
+        current = self.path.resolve() if self.path is not None else None
+        active = current is not None and current.is_relative_to(resolved)
         if active and not self.leave():
             return
         try:
-            path.rename(dest)
+            resolved.rename(dest)
             if active:
-                moved = dest / self.path.relative_to(path)
+                moved = dest / current.relative_to(resolved)
                 self.load_file(moved if moved.suffix.lower() == ".typ" else None)
             elif self.path:
                 self.compile()
