@@ -542,14 +542,18 @@ button {
 }
 
 .drawer-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
 }
 
 .drawer-actions button {
-  flex: 1;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .file-list {

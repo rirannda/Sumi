@@ -2,7 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { applyPairOrWrap, highlightTypst, insertAtCursor, UndoStack } from '../src/editorUtils';
 import { computeInsertion, makeMatrixFormula, MATH_CATEGORIES } from '../src/mathPalette';
 import { strokesToSvg } from '../src/sketchModal';
-import { createDefaultFiles, normalizePath, sortFilePaths } from '../src/storage';
+import {
+  arrayBufferToBase64,
+  base64ToUint8Array,
+  createDefaultFiles,
+  isBinaryFilePath,
+  normalizePath,
+  sortFilePaths,
+  stripLeadingFolder,
+} from '../src/storage';
 import { PAPERS, THEMES } from '../src/themes';
 
 describe('Sumi Mobile core modules', () => {
@@ -103,5 +111,20 @@ describe('Sumi Mobile core modules', () => {
       'styles.typ',
       'assets/a.svg',
     ]);
+  });
+
+  it('handles local file import helpers (binary detection, folder paths, base64)', () => {
+    expect(isBinaryFilePath('assets/photo.png')).toBe(true);
+    expect(isBinaryFilePath('assets/photo.JPG')).toBe(true);
+    expect(isBinaryFilePath('main.typ')).toBe(false);
+    expect(isBinaryFilePath('assets/diagram.svg')).toBe(false);
+
+    expect(stripLeadingFolder('my-project/main.typ')).toBe('main.typ');
+    expect(stripLeadingFolder('my-project/assets/fig.png')).toBe('assets/fig.png');
+    expect(stripLeadingFolder('main.typ')).toBe('main.typ');
+
+    const raw = new Uint8Array([0, 1, 2, 127, 128, 255]);
+    const b64 = arrayBufferToBase64(raw.buffer);
+    expect(Array.from(base64ToUint8Array(b64))).toEqual(Array.from(raw));
   });
 });

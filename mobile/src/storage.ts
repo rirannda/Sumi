@@ -4,6 +4,7 @@ export interface ProjectFile {
   path: string;
   content: string;
   updatedAt: number;
+  encoding?: 'utf8' | 'base64';
 }
 
 export interface MobileSettings {
@@ -168,3 +169,36 @@ export function sortFilePaths(paths: string[]): string[] {
     return a.localeCompare(b, 'ja');
   });
 }
+
+const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|pdf|ttf|otf|woff2?)$/i;
+
+export function isBinaryFilePath(filePath: string): boolean {
+  return BINARY_EXT_RE.test(filePath);
+}
+
+export function stripLeadingFolder(relativePath: string): string {
+  const normalized = normalizePath(relativePath);
+  const slash = normalized.indexOf('/');
+  if (slash === -1) return normalized;
+  return normalized.slice(slash + 1) || normalized;
+}
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+

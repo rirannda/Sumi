@@ -137,9 +137,13 @@
           <button type="button" class="icon-btn" id="btn-close-drawer" aria-label="閉じる">✕</button>
         </div>
         <div class="drawer-actions">
-          <button type="button" class="primary-btn compact" id="btn-new-file">＋ 新規 .typ</button>
-          <button type="button" class="secondary-btn compact" id="btn-export-source">ソース書き出し</button>
+          <button type="button" class="primary-btn compact" id="btn-open-local">📂 ファイルを開く</button>
+          <button type="button" class="secondary-btn compact" id="btn-open-folder">📁 フォルダーを開く</button>
+          <button type="button" class="secondary-btn compact" id="btn-new-file">＋ 新規 .typ</button>
+          <button type="button" class="secondary-btn compact" id="btn-export-source">↗ ソース書き出し</button>
         </div>
+        <input type="file" id="input-open-files" multiple class="hidden" />
+        <input type="file" id="input-open-folder" webkitdirectory directory multiple class="hidden" />
         <ul class="file-list" id="file-list"></ul>
         <div class="drawer-footer">
           <button type="button" class="ghost-btn compact" id="btn-reset-sample">サンプルを復元</button>

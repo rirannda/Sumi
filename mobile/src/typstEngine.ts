@@ -1,5 +1,5 @@
 import { $typst, TypstSnippet } from '@myriaddreamin/typst.ts/dist/esm/contrib/snippet.mjs';
-import type { ProjectFile } from './storage';
+import { base64ToUint8Array, type ProjectFile } from './storage';
 
 const encoder = new TextEncoder();
 
@@ -95,7 +95,9 @@ class TypstEngine {
     await $typst.resetShadow();
     for (const file of Object.values(files)) {
       const virtualPath = '/' + file.path.replace(/^\/+/, '');
-      if (file.path.endsWith('.typ')) {
+      if (file.encoding === 'base64') {
+        await $typst.mapShadow(virtualPath, base64ToUint8Array(file.content));
+      } else if (file.path.endsWith('.typ')) {
         await $typst.addSource(virtualPath, file.content);
       } else {
         await $typst.mapShadow(virtualPath, encoder.encode(file.content));

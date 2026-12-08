@@ -15,8 +15,10 @@ import {
 } from './mathPalette';
 import { SketchModal } from './sketchModal';
 import {
+  arrayBufferToBase64,
   createDefaultFiles,
   FALLBACK_LANDSCAPE_SVG,
+  isBinaryFilePath,
   loadActivePath,
   loadFiles,
   loadSettings,
@@ -25,6 +27,7 @@ import {
   saveFiles,
   saveSettings,
   sortFilePaths,
+  stripLeadingFolder,
   type MobileSettings,
   type ProjectFile,
 } from './storage';
@@ -126,6 +129,20 @@ class SumiMobileApp {
   private openFile(filePath: string): void {
     const file = this.files[filePath];
     if (!file) return;
+    if (file.encoding === 'base64') {
+      if (window.confirm(`「${filePath}」は画像/バイナリファイルです。現在の原稿に #image("${filePath}", width: 80%) を挿入しますか？`)) {
+        const snippet = `\n#image("${filePath}", width: 80%)\n`;
+        const res = insertAtCursor(
+          this.sourceEditor.value,
+          this.sourceEditor.selectionStart,
+          this.sourceEditor.selectionEnd,
+          snippet,
+        );
+        this.commitEditorChange(res.value, res.selectionStart, res.selectionEnd);
+        this.showToast(`画像を挿入しました (${filePath})`);
+      }
+      return;
+    }
     this.activePath = filePath;
     saveActivePath(filePath);
     this.activeFilenameEl.textContent = filePath;
@@ -507,7 +524,91 @@ class SumiMobileApp {
     });
   }
 
+  private async importLocalFiles(fileList: FileList | null, fromFolder: boolean): Promise<void> {
+    if (!fileList || fileList.length === 0) return;
+
+    const importedPaths: string[] = [];
+    const now = Date.now();
+
+    for (const file of Array.from(fileList)) {
+      const rel =
+        fromFolder && file.webkitRelativePath
+          ? stripLeadingFolder(file.webkitRelativePath)
+          : normalizePath(file.name);
+      if (!rel || rel.startsWith('.git/') || rel.includes('/.git/')) continue;
+
+      const isBin = isBinaryFilePath(rel);
+      const targetPath =
+        !fromFolder && isBin && !rel.includes('/') ? `assets/${rel}` : rel;
+
+      if (isBin) {
+        const buf = await file.arrayBuffer();
+        this.files[targetPath] = {
+          path: targetPath,
+          content: arrayBufferToBase64(buf),
+          updatedAt: now,
+          encoding: 'base64',
+        };
+      } else {
+        const text = await file.text();
+        this.files[targetPath] = {
+          path: targetPath,
+          content: text,
+          updatedAt: now,
+          encoding: 'utf8',
+        };
+      }
+      importedPaths.push(targetPath);
+    }
+
+    if (importedPaths.length === 0) {
+      this.showToast('読み込めるファイルがありませんでした');
+      return;
+    }
+
+    saveFiles(this.files);
+    this.renderFileList();
+
+    const firstTyp =
+      importedPaths.find((p) => p === 'main.typ') ??
+      importedPaths.find((p) => p.endsWith('.typ')) ??
+      importedPaths.find((p) => !isBinaryFilePath(p));
+
+    if (firstTyp) {
+      this.openFile(firstTyp);
+    } else {
+      this.scheduleCompile(120);
+    }
+
+    this.fileDrawerBackdrop.classList.add('hidden');
+    this.showToast(
+      importedPaths.length === 1
+        ? `${importedPaths[0]} を開きました`
+        : `${importedPaths.length} 件のファイルを読み込みました`,
+    );
+  }
+
   private bindEvents(): void {
+    const inputOpenFiles = document.getElementById('input-open-files') as HTMLInputElement;
+    const inputOpenFolder = document.getElementById('input-open-folder') as HTMLInputElement;
+
+    document.getElementById('btn-open-local')!.addEventListener('click', () => {
+      inputOpenFiles.value = '';
+      inputOpenFiles.click();
+    });
+
+    document.getElementById('btn-open-folder')!.addEventListener('click', () => {
+      inputOpenFolder.value = '';
+      inputOpenFolder.click();
+    });
+
+    inputOpenFiles.addEventListener('change', () => {
+      void this.importLocalFiles(inputOpenFiles.files, false);
+    });
+
+    inputOpenFolder.addEventListener('change', () => {
+      void this.importLocalFiles(inputOpenFolder.files, true);
+    });
     // Editor input & scroll
     this.sourceEditor.addEventListener('input', () => {
       this.undoStack.push(this.sourceEditor.value);
