@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from sumi.desktop_entry import (
+    _desktop_exec_quote,
     get_registration_status,
     linux_desktop_entry_path,
     linux_icon_path,
@@ -26,6 +27,13 @@ from sumi.window import Window
 
 
 class DesktopEntryCoreTests(unittest.TestCase):
+    def test_desktop_exec_quote_handles_plain_and_special_paths(self):
+        self.assertEqual(_desktop_exec_quote("/opt/Sumi/Sumi"), "/opt/Sumi/Sumi")
+        self.assertEqual(
+            _desktop_exec_quote("/home/user/My Apps/Sumi.AppImage"),
+            '"/home/user/My Apps/Sumi.AppImage"',
+        )
+
     def test_linux_register_appimage_and_unregister(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -53,8 +61,9 @@ class DesktopEntryCoreTests(unittest.TestCase):
             self.assertTrue(linux_icon_path(env).is_file())
 
             content = created.read_text(encoding="utf-8")
+            expected_exec = f"Exec={_desktop_exec_quote(str(appimage.resolve()))} %F"
             self.assertIn("[Desktop Entry]", content)
-            self.assertIn(f'Exec="{appimage.resolve()}" %F', content)
+            self.assertIn(expected_exec, content)
             self.assertIn(f"Icon={linux_icon_path(env)}", content)
             self.assertIn("Keywords=Typst;Editor;", content)
             self.assertIn("StartupWMClass=Sumi", content)
@@ -87,7 +96,7 @@ class DesktopEntryCoreTests(unittest.TestCase):
                 run_fn=lambda *a, **kw: subprocess.CompletedProcess(a[0], 0),
             )
             content = created.read_text(encoding="utf-8")
-            self.assertIn(f"Exec={binary.resolve()} %F", content)
+            self.assertIn(f"Exec={_desktop_exec_quote(str(binary.resolve()))} %F", content)
 
     def test_windows_register_and_unregister_start_menu_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
