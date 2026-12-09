@@ -13,8 +13,8 @@ input_plugin = qt_dir / "plugins/platforminputcontexts/libfcitx5platforminputcon
 if input_plugin.is_file():
     runtime.append((str(input_plugin), "PySide6/Qt/plugins/platforminputcontexts"))
 a = Analysis(["sumi/__main__.py"], pathex=["."], binaries=runtime,
-             datas=collect_data_files("sumi") + copy_metadata("pypdfium2") + copy_metadata("fast-diff-match-patch"),
-             hiddenimports=[],
+             datas=collect_data_files("sumi") + collect_data_files("certifi") + copy_metadata("pypdfium2") + copy_metadata("fast-diff-match-patch"),
+             hiddenimports=["certifi"],
              excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Sumi", console=False)
