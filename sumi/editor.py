@@ -25,6 +25,7 @@ def char_index(text, offset):
 class Highlight(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
+        self.enabled = True
         self.lexers = {mode: TypstLexer(start=mode) for mode in ("markup", "math", "code")}
         self.set_colors(True)
 
@@ -47,6 +48,9 @@ class Highlight(QSyntaxHighlighter):
         self.rehighlight()
 
     def highlightBlock(self, line):
+        if not self.enabled:
+            self.setCurrentBlockState(0)
+            return
         state = max(0, self.previousBlockState())
         if state == 2 or line.lstrip().startswith("```"):
             self.setFormat(0, units(line), self.formats[String])
@@ -160,10 +164,20 @@ class Editor(QPlainTextEdit):
         self.document().setDocumentMargin(20)
         self.setAccessibleName("Typst ソースエディター")
         self.zen_padding = 0
+        self.typst_mode = True
         self.selection_bg, self.selection_fg = "#2d4b3f", "#eef7f1"
         self.multi_cursors: list[QTextCursor] = []
         self._column_dragging = False
         self._column_anchor: tuple[int, int] | None = None
+
+    def set_typst_mode(self, enabled: bool):
+        enabled = bool(enabled)
+        self.typst_mode = enabled
+        self.highlighter.enabled = enabled
+        if not enabled:
+            self.refresh_timer.stop()
+            self.completer.popup().hide()
+        self.highlighter.rehighlight()
 
     def setPlainText(self, text):
         self.clear_multi_cursors()
@@ -362,6 +376,8 @@ class Editor(QPlainTextEdit):
 
     def refresh_names(self):
         self.refresh_timer.stop()
+        if not self.typst_mode:
+            return
         names, self.signatures = completion_index(self.toPlainText(), self.path, self.root)
         project_names = names | {"#" + name for name in names}
         options = sorted(project_names) + sorted(self.builtin_names - project_names)
@@ -369,7 +385,7 @@ class Editor(QPlainTextEdit):
             self.names.setStringList(options)
 
     def show_completions(self, explicit=False):
-        if self.preedit or self.isReadOnly() or self.textCursor().hasSelection():
+        if not self.typst_mode or self.preedit or self.isReadOnly() or self.textCursor().hasSelection():
             self.completer.popup().hide()
             return
         source = self.toPlainText()
@@ -596,23 +612,24 @@ class Editor(QPlainTextEdit):
         if not cursor.hasSelection() or not cursor.selectionStart() <= hit.position() <= cursor.selectionEnd():
             self.setTextCursor(hit)
         menu = self.createStandardContextMenu()
-        if self.expression_cursor(math_span):
-            menu.addSeparator()
-            action = menu.addAction("数式を GUI で編集…")
-            action.triggered.connect(self.editMath.emit)
-        if self.expression_cursor(table_span):
-            menu.addSeparator()
-            action = menu.addAction("表を GUI で編集…")
-            action.triggered.connect(self.editTable.emit)
-        if self.sketch_target:
-            from .sketch.storage import read_pair
-            try:
-                target = self.sketch_target()
-                if target and read_pair(target):
-                    menu.addSeparator()
-                    menu.addAction("手書き図を再編集…", self.editSketch.emit)
-            except (OSError, ValueError):
-                pass
+        if self.typst_mode:
+            if self.expression_cursor(math_span):
+                menu.addSeparator()
+                action = menu.addAction("数式を GUI で編集…")
+                action.triggered.connect(self.editMath.emit)
+            if self.expression_cursor(table_span):
+                menu.addSeparator()
+                action = menu.addAction("表を GUI で編集…")
+                action.triggered.connect(self.editTable.emit)
+            if self.sketch_target:
+                from .sketch.storage import read_pair
+                try:
+                    target = self.sketch_target()
+                    if target and read_pair(target):
+                        menu.addSeparator()
+                        menu.addAction("手書き図を再編集…", self.editSketch.emit)
+                except (OSError, ValueError):
+                    pass
         menu.exec(event.globalPos())
         menu.deleteLater()
 

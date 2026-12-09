@@ -732,6 +732,81 @@ class DesktopTests(unittest.TestCase):
             self.window.prefs = self.window._merged_prefs()
             self.window.apply_prefs()
 
+    def test_plain_text_editing_and_image_pdf_preview(self):
+        import typst
+        from PySide6.QtGui import QColor
+
+        root = self.path.parent
+
+        # Non-Typst plain text file editing (no highlight, no completion, no Typstyle format/compile)
+        md = root / "memo.md"
+        md.write_text("# Title\n\n#ima", encoding="utf-8")
+        self.assertTrue(self.window.load_file(md))
+        self.assertEqual(self.window.file_mode, "text")
+        self.assertFalse(self.editor.isReadOnly())
+        self.assertFalse(self.editor.typst_mode)
+        self.assertFalse(self.editor.highlighter.enabled)
+        self.editor.moveCursor(QTextCursor.End)
+        self.editor.setFocus()
+        QTest.keyClicks(self.editor, "ge")
+        self.assertFalse(self.editor.completer.popup().isVisible())
+        self.assertTrue(self.window.save())
+        self.assertEqual(md.read_text(encoding="utf-8"), "# Title\n\n#image")
+        self.assertIsNone(self.window.latest)
+
+        # Image previews: png, jpg, bmp, gif, svg
+        img = QImage(32, 24, QImage.Format_RGB32)
+        img.fill(QColor("#395d4e"))
+        for ext, fmt in ((".png", "PNG"), (".jpg", "JPG"), (".bmp", "BMP")):
+            target = root / f"sample{ext}"
+            self.assertTrue(img.save(str(target), fmt))
+            self.assertTrue(self.window.load_file(target))
+            self.assertEqual(self.window.file_mode, "image")
+            self.assertEqual(self.window.preview_stack.currentWidget(), self.window.image_preview)
+            self.assertTrue(self.window.image_preview.has_image())
+            self.assertTrue(self.editor.isReadOnly())
+            self.assertFalse(self.window.save())
+            self.window.zoom(1.25)
+            self.assertTrue(self.window.zoom_btn.text().endswith("%"))
+
+        # Minimal valid 1x1 GIF
+        gif = root / "anim.gif"
+        gif.write_bytes(
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+        )
+        self.assertTrue(self.window.load_file(gif))
+        self.assertEqual(self.window.file_mode, "image")
+        self.assertTrue(self.window.image_preview.has_image())
+
+        # SVG preview
+        svg = root / "diagram.svg"
+        svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#8fbc9f"/></svg>',
+            encoding="utf-8",
+        )
+        self.assertTrue(self.window.load_file(svg))
+        self.assertEqual(self.window.file_mode, "image")
+        self.assertTrue(self.window.image_preview.has_image())
+        self.assertIn("80 × 40", self.window.pages.text())
+
+        # Direct PDF preview
+        pdf_file = root / "report.pdf"
+        pdf_file.write_bytes(typst.compile(b"= PDF Preview\n\nHello"))
+        self.assertTrue(self.window.load_file(pdf_file))
+        self.assertEqual(self.window.file_mode, "pdf")
+        self.assertEqual(self.window.preview_stack.currentWidget(), self.window.view)
+        self.assertEqual(self.window.pdf.pageCount(), 1)
+        self.assertTrue(self.editor.isReadOnly())
+
+        # Binary file is rejected gracefully without changing active document
+        binary = root / "blob.bin"
+        binary.write_bytes(b"\x00\x01\x02\xff")
+        with patch.object(self.window, "message") as message:
+            self.assertFalse(self.window.load_file(binary))
+        self.assertTrue(message.called)
+        self.assertEqual(self.window.path, pdf_file.resolve())
+
+
 
 
 
