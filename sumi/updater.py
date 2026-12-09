@@ -171,12 +171,30 @@ def select_platform_asset(
     return None
 
 
+_LINUX_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ca-certificates/extracted/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+
+
 def _ssl_context() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
+    if sys.platform.startswith("linux"):
+        for bundle in _LINUX_CA_BUNDLES:
+            if os.path.isfile(bundle):
+                try:
+                    ctx.load_verify_locations(cafile=bundle)
+                except OSError:
+                    pass
     try:
         import certifi
 
-        ctx.load_verify_locations(cafile=certifi.where())
+        cafile = certifi.where()
+        if cafile and os.path.isfile(cafile):
+            ctx.load_verify_locations(cafile=cafile)
     except Exception:
         pass
     return ctx

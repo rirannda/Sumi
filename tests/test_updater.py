@@ -23,6 +23,7 @@ from sumi.updater import (
     ReleaseAsset,
     ReleaseInfo,
     UpdateError,
+    _ssl_context,
     download_release_asset,
     extract_release_archive,
     is_newer_version,
@@ -134,6 +135,10 @@ SAMPLE_RELEASES = [
 
 
 class UpdaterCoreTests(unittest.TestCase):
+    def test_ssl_context_loads_ca_certificates(self):
+        ctx = _ssl_context()
+        self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
+
     def test_version_parsing_and_comparison(self):
         self.assertTrue(is_newer_version("v0.2.2", "0.2.1"))
         self.assertTrue(is_newer_version("v0.2.1", "v0.2.1-preview.3"))
