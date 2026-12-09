@@ -26,7 +26,7 @@ from .git_panel import GitPanel
 from .jobs import RenderQueue
 from .notes import (PERIODS, create_note, format_note_commit_message, infer_note_metadata,
                     jst_today, load_presets, note_paths)
-from .preview import PreviewView
+from .preview import ImagePreview, PreviewView
 from .style import CANVAS, PAPERS, THEMES, apply_theme, get_theme
 from .project import DEFAULT_SHORTCUTS, project_preferences, validate_shortcuts
 from .tables import table_span
@@ -99,10 +99,17 @@ def divider(layout):
     layout.addSpacing(4)
 
 
+IMAGE_EXTENSIONS = {".svg", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+PDF_EXTENSIONS = {".pdf"}
+
+
 class FileIcons(QFileIconProvider):
     def icon(self, item):
         if hasattr(item, "isDir"):
-            return icon("folder" if item.isDir() else "file-text" if item.suffix() == "typ" else "image")
+            if item.isDir():
+                return icon("folder")
+            suffix = ("." + item.suffix().lower()) if item.suffix() else ""
+            return icon("image" if suffix in IMAGE_EXTENSIONS or suffix in PDF_EXTENSIONS else "file-text")
         return super().icon(item)
 
 
@@ -121,6 +128,7 @@ class Window(QMainWindow):
         self.global_prefs = {**self.prefs, "shortcuts": dict(self.prefs["shortcuts"])}
         self.overrides = {}
         self.path = self.root = self.original = self.formatter = None
+        self.file_mode = None
         self.loading = self.saving = self.editing_dialog = self.deferred_save = False
         self.pdf_data = b""
         self.pdf_buffer = None
@@ -334,7 +342,12 @@ class Window(QMainWindow):
         palette.setColor(QPalette.Dark, QColor(CANVAS))
         self.view.setPalette(palette)
         self.view.setDocument(self.pdf)
-        prev.addWidget(self.view, 1)
+        self.image_preview = ImagePreview(self)
+        self.image_preview.set_canvas_color(CANVAS)
+        self.preview_stack = QStackedWidget()
+        self.preview_stack.addWidget(self.view)
+        self.preview_stack.addWidget(self.image_preview)
+        prev.addWidget(self.preview_stack, 1)
         self.error = QPlainTextEdit()
         self.error.setReadOnly(True)
         self.error.setMaximumHeight(125)
@@ -548,16 +561,41 @@ class Window(QMainWindow):
         self.git_panel.set_root(root)
         self.update_git_note_mode()
 
+    def _is_editable_file(self) -> bool:
+        return self.path is not None and self.file_mode in ("typst", "text")
+
+    def _is_typst_file(self) -> bool:
+        return self.path is not None and self.file_mode == "typst"
+
     def load_file(self, path, root=None):
         path = Path(path).resolve() if path else None
+        mode = None
         data, text = None, ""
         if path:
-            try:
-                data = path.read_bytes()
-                text = data.decode("utf-8-sig")
-            except (OSError, UnicodeError) as exc:
-                self.message(exc)
-                return
+            suffix = path.suffix.lower()
+            if suffix in IMAGE_EXTENSIONS:
+                mode = "image"
+            elif suffix in PDF_EXTENSIONS:
+                mode = "pdf"
+                try:
+                    data = path.read_bytes()
+                except OSError as exc:
+                    self.message(exc)
+                    return False
+            else:
+                try:
+                    data = path.read_bytes()
+                    if b"\x00" in data:
+                        raise UnicodeError("このバイナリファイルは編集またはプレビューできません。")
+                    text = data.decode("utf-8-sig")
+                except UnicodeError:
+                    self.message(f"{path.name} はテキスト文書として開けませんでした。")
+                    return False
+                except OSError as exc:
+                    self.message(exc)
+                    return False
+                mode = "typst" if suffix == ".typ" else "text"
+
         if root is not None:
             self.root = root
             self.overrides, errors = project_preferences(root, DEFAULTS)
@@ -565,33 +603,94 @@ class Window(QMainWindow):
             self.apply_prefs()
             if errors:
                 self.message("sumi.json の設定を読み込めませんでした: " + ", ".join(errors))
+
+        if mode == "image":
+            ok, detail = self.image_preview.load_file(path)
+            if not ok:
+                self.message(detail)
+                return False
+        else:
+            detail = ""
+
         self.editor.path, self.editor.root = path, self.root
-        self.path, self.original = path, data
+        self.path, self.original, self.file_mode = path, data, mode
         self.loading = True
+        self.editor.set_typst_mode(mode == "typst")
         self.editor.setPlainText(text)
         self.editor.document().setModified(False)
-        self.editor.setReadOnly(path is None)
-        self.editor.setPlaceholderText("新規ファイルを作成するか、.typ ファイルを開いてください。")
+        self.editor.setReadOnly(mode not in ("typst", "text"))
+        if mode == "image":
+            self.editor.setPlaceholderText(f"画像ファイル ({path.name}) をプレビューしています。")
+        elif mode == "pdf":
+            self.editor.setPlaceholderText(f"PDF ファイル ({path.name}) をプレビューしています。")
+        else:
+            self.editor.setPlaceholderText("新規ファイルを作成するか、ファイルを開いてください。")
         self.loading = False
         self.timer.stop()
-        self.clear_preview()
+        if mode != "image":
+            self.clear_preview()
+        else:
+            self.latest = None
+            self.view.set_source_map(None)
+            self.pdf.close()
+            self.pdf_data = b""
+            if self.pdf_buffer:
+                self.pdf_buffer.deleteLater()
+                self.pdf_buffer = None
+            self.error.hide()
+
         title = path.name if path else "ソース"
         self.filename.setText(title)
         self.zen_filename.setText(title)
-        self.save_state.setText("保存済み" if path else "")
         self.setWindowTitle(f"{path.name if path else self.root.name} — Sumi")
+
         if path:
             self.settings.setValue("file", str(path))
             self.tree.setCurrentIndex(self.model.index(str(path)))
+
+        if mode == "typst":
+            self.preview_stack.setCurrentIndex(0)
+            self.save_state.setText("保存済み")
             self.compile()
+        elif mode == "text":
+            self.preview_stack.setCurrentIndex(0)
+            self.save_state.setText("保存済み")
+            self.info.setText(f"テキスト編集中  {path.name}")
+        elif mode == "image":
+            self.preview_pane.show()
+            self.preview_stack.setCurrentIndex(1)
+            self.image_preview.set_zoom_mode(self.prefs["zoom"])
+            self.zoom_btn.setText(self.prefs["zoom"])
+            self.save_state.setText("画像プレビュー")
+            self.info.setText(f"画像プレビュー  {path.name}")
+            self.pages.setText(f"{detail}   ")
+        elif mode == "pdf":
+            self.preview_pane.show()
+            self.preview_stack.setCurrentIndex(0)
+            self.pdf_data = data
+            self.pdf_buffer = QBuffer(self)
+            self.pdf_buffer.setData(QByteArray(data))
+            self.pdf_buffer.open(QIODevice.ReadOnly)
+            self.pdf.load(self.pdf_buffer)
+            if self.pdf.error() != QPdfDocument.Error.None_:
+                self.clear_preview()
+                self.save_state.setText("読み込みエラー")
+                self.info.setText("PDF ファイルを読み込めませんでした")
+            else:
+                self.save_state.setText("PDF プレビュー")
+                self.info.setText(f"PDF プレビュー  {path.name}")
+                self.pages.setText(f"{self.pdf.pageCount()} ページ   ")
         else:
+            self.preview_stack.setCurrentIndex(0)
+            self.save_state.setText("")
             self.info.setText("文書を開いてください")
+
         self.outline_update()
         self.update_git_note_mode()
         return True
 
     def leave(self):
-        if not self.path or not self.editor.document().isModified():
+        if not self._is_editable_file() or not self.editor.document().isModified():
             return True
         if self.prefs["autosave"]:
             return self.save()
@@ -600,8 +699,8 @@ class Window(QMainWindow):
         return choice == QMessageBox.Discard or (choice == QMessageBox.Save and self.save())
 
     def tree_click(self, index):
-        path = Path(self.model.filePath(index))
-        if path != self.path and path.is_file() and path.suffix.lower() == ".typ" and self.leave():
+        path = Path(self.model.filePath(index)).resolve()
+        if path != self.path and path.is_file() and self.leave():
             self.load_file(path)
 
     def _selected_tree_path(self) -> Path | None:
@@ -722,8 +821,8 @@ class Window(QMainWindow):
                     self._tree_clipboard = None
                     if active and dest != src:
                         moved = dest / current.relative_to(src)
-                        self.load_file(moved if moved.suffix.lower() == ".typ" else None)
-                    elif self.path:
+                        self.load_file(moved if moved.is_file() else None)
+                    elif self._is_typst_file():
                         self.compile()
                     self._select_tree_path(dest)
                     self.info.setText(f"移動しました: {dest.name}")
@@ -789,7 +888,7 @@ class Window(QMainWindow):
                 resolved.unlink()
             if self._tree_clipboard is not None and self._tree_clipboard[1].is_relative_to(resolved):
                 self._tree_clipboard = None
-            if self.path:
+            if self._is_typst_file():
                 self.compile()
             self.info.setText(f"削除しました: {resolved.name}")
             self._refresh_after_fs_change()
@@ -816,8 +915,8 @@ class Window(QMainWindow):
             resolved.rename(dest)
             if active:
                 moved = dest / current.relative_to(resolved)
-                self.load_file(moved if moved.suffix.lower() == ".typ" else None)
-            elif self.path:
+                self.load_file(moved if moved.is_file() else None)
+            elif self._is_typst_file():
                 self.compile()
             self._refresh_after_fs_change()
         except OSError as exc:
@@ -838,7 +937,13 @@ class Window(QMainWindow):
             self.set_project(Path(path))
 
     def open_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Typst ファイルを開く", str(self.root), "Typst (*.typ)")
+        filters = (
+            "すべてのファイル (*);;"
+            "Typst (*.typ);;"
+            "テキスト文書 (*.txt *.md *.json *.toml *.yaml *.yml *.csv);;"
+            "画像・PDF (*.svg *.png *.jpg *.jpeg *.gif *.bmp *.webp *.pdf)"
+        )
+        path, _ = QFileDialog.getOpenFileName(self, "ファイルを開く", str(self.root), filters)
         if path:
             path = Path(path).resolve()
             self.set_project(self.root if path.is_relative_to(self.root) else path.parent, path)
@@ -993,18 +1098,19 @@ class Window(QMainWindow):
             self.message(exc)
 
     def changed(self):
-        if self.loading or not self.path:
+        if self.loading or not self._is_editable_file():
             return
         self.latest = None
         self.view.set_source_map(None)
         self.info.setText("編集中")
         self.save_state.setText("編集中")
-        self.outline_timer.start()
-        if self.prefs["live"]:
-            self.timer.start(self.prefs["delay"])
+        if self._is_typst_file():
+            self.outline_timer.start()
+            if self.prefs["live"]:
+                self.timer.start(self.prefs["delay"])
 
     def format_document(self):
-        if not self.path:
+        if not self._is_typst_file():
             return
         if not self.formatter:
             self.formatter = Formatter()
@@ -1028,7 +1134,7 @@ class Window(QMainWindow):
             self.editor.setTextCursor(cur)
 
     def save(self, automatic=False):
-        if not self.path or self.saving:
+        if not self._is_editable_file() or self.saving:
             return False
         self.saving = True
         try:
@@ -1039,7 +1145,7 @@ class Window(QMainWindow):
                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                     return False
             format_error = ""
-            if self.prefs["format"]:
+            if self._is_typst_file() and self.prefs["format"]:
                 try:
                     self.format_document()
                 except Exception as exc:
@@ -1054,8 +1160,10 @@ class Window(QMainWindow):
             self.editor.document().setModified(False)
             self.save_state.setText("保存済み" if not format_error else "保存済み・整形エラー")
             self.save_state.setToolTip(format_error)
-            if self.prefs["compile"]:
+            if self._is_typst_file() and self.prefs["compile"]:
                 self.compile()
+            elif not self._is_typst_file():
+                self.info.setText(f"保存しました  {self.path.name}")
             if self.side_stack.currentIndex() == 1:
                 self.git_panel.refresh()
             return True
@@ -1084,7 +1192,7 @@ class Window(QMainWindow):
         if self.editing_dialog:
             self.deferred_save = True
             return
-        if self.path and not self.loading and self.prefs["autosave"] and self.editor.document().isModified():
+        if self._is_editable_file() and not self.loading and self.prefs["autosave"] and self.editor.document().isModified():
             self.save(automatic=True)
 
     def app_state(self, state):
@@ -1099,14 +1207,17 @@ class Window(QMainWindow):
         if self.pdf_buffer:
             self.pdf_buffer.deleteLater()
             self.pdf_buffer = None
+        self.image_preview.clear()
         self.pages.setText("")
         self.error.hide()
 
     def compile(self):
         self.timer.stop()
-        if self.path:
+        if self._is_typst_file():
             self.info.setText("コンパイル中…")
             self.latest = self.queue.submit(str(self.root), str(self.path), self.editor.toPlainText())
+        elif self.file_mode in ("image", "pdf") and self.path and self.path.is_file():
+            self.load_file(self.path)
 
     def rendered(self, seq, data, error, source_map):
         if seq != self.latest:
@@ -1132,7 +1243,7 @@ class Window(QMainWindow):
         self.pages.setText(f"{self.pdf.pageCount()} ページ   ")
 
     def export_pdf(self):
-        if not self.path:
+        if not self._is_typst_file():
             return
         path, _ = QFileDialog.getSaveFileName(self, "PDF 書き出し", str(self.path.with_suffix(".pdf")), "PDF (*.pdf)")
         if not path:
@@ -1158,6 +1269,10 @@ class Window(QMainWindow):
         job.submit(str(self.root), str(self.path), self.editor.toPlainText())
 
     def zoom(self, factor):
+        if self.file_mode == "image" and self.image_preview.has_image():
+            scale = self.image_preview.zoom(factor)
+            self.zoom_btn.setText(f"{scale:.0%}")
+            return
         mode = self.view.zoomMode()
         value = self.view.zoomFactor()
         if mode != QPdfView.ZoomMode.Custom and self.pdf.pageCount():
@@ -1177,12 +1292,13 @@ class Window(QMainWindow):
         self.view.setZoomMode(mode[choice])
         if choice == "100%":
             self.view.setZoomFactor(1)
+        self.image_preview.set_zoom_mode(choice)
         self.zoom_btn.setText(choice)
 
     def cursor_update(self):
         cur = self.editor.textCursor()
         self.position.setText(f"行 {cur.blockNumber()+1}   列 {cur.positionInBlock()+1}")
-        if not self.loading:
+        if not self.loading and self._is_typst_file():
             self.view.follow(cur.position())
 
     def jump_to_source(self, position):
@@ -1194,6 +1310,8 @@ class Window(QMainWindow):
 
     def outline_update(self):
         self.outline.clear()
+        if not self._is_typst_file():
+            return
         for i, line in enumerate(self.editor.toPlainText().splitlines()):
             match = re.match(r"^(=+)\s+(.+)", line)
             if match:
@@ -1207,7 +1325,7 @@ class Window(QMainWindow):
         self.editor.centerCursor()
 
     def heading(self):
-        if self.path:
+        if self._is_typst_file():
             cur = self.editor.textCursor()
             cur.movePosition(QTextCursor.StartOfBlock)
             cur.insertText("= ")
@@ -1215,7 +1333,7 @@ class Window(QMainWindow):
             self.editor.setFocus()
 
     def wrap(self, marker):
-        if self.path:
+        if self._is_typst_file():
             cur = self.editor.textCursor()
             cur.insertText(marker + (cur.selectedText().replace("\u2029", "\n") or "テキスト") + marker)
 
@@ -1229,7 +1347,7 @@ class Window(QMainWindow):
                 self.info.setText("一致する文字列がありません")
 
     def math(self, edit=False):
-        if not self.path:
+        if not self._is_typst_file():
             return
         cur = self.editor.expression_cursor(math_span) if edit else self.editor.textCursor()
         if cur is None:
@@ -1244,7 +1362,7 @@ class Window(QMainWindow):
             dialog.deleteLater()
 
     def table(self, edit=False):
-        if not self.path:
+        if not self._is_typst_file():
             return
         cur = self.editor.expression_cursor(table_span) if edit else self.editor.textCursor()
         if cur is None:
@@ -1261,7 +1379,7 @@ class Window(QMainWindow):
             dialog.deleteLater()
 
     def pen_open_action(self, name):
-        if self.path and not self.editor.preedit and name == self.open_pen_button:
+        if self._is_typst_file() and not self.editor.preedit and name == self.open_pen_button:
             return self.sketch_action.trigger
 
     def sketch_preferences(self):
@@ -1274,7 +1392,7 @@ class Window(QMainWindow):
                             self.path, self.root)
 
     def sketch(self, edit=False):
-        if not self.path:
+        if not self._is_typst_file():
             return
         cursor = QTextCursor(self.editor.textCursor())
         with self.edit_transaction():
@@ -1306,7 +1424,7 @@ class Window(QMainWindow):
         self.editor.setFocus()
 
     def paste_image(self, image):
-        if not self.path:
+        if not self._is_typst_file():
             return
         target = self.path.parent / "assets" / f"image-{uuid4().hex[:12]}.png"
         try:
@@ -1321,9 +1439,9 @@ class Window(QMainWindow):
             self.message(exc)
 
     def image_file(self):
-        if not self.path:
+        if not self._is_typst_file():
             return
-        name, _ = QFileDialog.getOpenFileName(self, "画像を挿入", str(self.root), "画像 (*.png *.jpg *.jpeg *.svg *.gif *.webp)")
+        name, _ = QFileDialog.getOpenFileName(self, "画像を挿入", str(self.root), "画像 (*.png *.jpg *.jpeg *.svg *.gif *.bmp *.webp)")
         if name:
             src = Path(name)
             try:
@@ -1398,6 +1516,7 @@ class Window(QMainWindow):
         palette = self.view.palette()
         palette.setColor(QPalette.Dark, QColor(canvas))
         self.view.setPalette(palette)
+        self.image_preview.set_canvas_color(canvas)
         self.apply_sketch_bindings(self.sketch_preferences())
         self.editor.setFont(QFont(p["font"], p["size"]))
         self.editor.setTabStopDistance(self.editor.fontMetrics().horizontalAdvance(" ") * p["tab"])
