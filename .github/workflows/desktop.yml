@@ -60,12 +60,18 @@ jobs:
           pattern: Sumi-*-x64
           path: release-assets
           merge-multiple: true
-      - name: Publish preview release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release-assets/Sumi-Windows-x64.zip release-assets/Sumi-Linux-x64.tar.gz \
-            --verify-tag --prerelease --title "Sumi $RELEASE_TAG" \
-            --notes "Sumi のプレビュー版です。Windows x64 と Linux x64 のアーカイブを展開して実行してください。"
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            gh release create "$RELEASE_TAG" release-assets/Sumi-Windows-x64.zip release-assets/Sumi-Linux-x64.tar.gz \
+              --verify-tag --prerelease --title "Sumi $RELEASE_TAG" \
+              --notes "Sumi のプレビュー版です。Windows x64 と Linux x64 のアーカイブを展開して実行してください。"
+          else
+            gh release create "$RELEASE_TAG" release-assets/Sumi-Windows-x64.zip release-assets/Sumi-Linux-x64.tar.gz \
+              --verify-tag --title "Sumi $RELEASE_TAG" \
+              --notes "Sumi $RELEASE_TAG です。Windows x64 と Linux x64 のアーカイブを展開して実行してください。"
+          fi
