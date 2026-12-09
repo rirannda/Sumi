@@ -41,7 +41,7 @@ SAMPLE_RELEASES = [
         "draft": False,
         "prerelease": True,
         "published_at": "2026-12-09T01:00:00Z",
-        "html_url": "https://github.com/rirannda/Typest_editor/releases/tag/mobile-v0.3.0-preview.1",
+        "html_url": "https://github.com/rirannda/Sumi/releases/tag/mobile-v0.3.0-preview.1",
         "body": "Android only",
         "assets": [
             {
@@ -57,7 +57,7 @@ SAMPLE_RELEASES = [
         "draft": False,
         "prerelease": True,
         "published_at": "2026-12-08T12:00:00Z",
-        "html_url": "https://github.com/rirannda/Typest_editor/releases/tag/v0.3.0-preview.2",
+        "html_url": "https://github.com/rirannda/Sumi/releases/tag/v0.3.0-preview.2",
         "body": "Preview 2 notes",
         "assets": [
             {
@@ -78,7 +78,7 @@ SAMPLE_RELEASES = [
         "draft": False,
         "prerelease": False,
         "published_at": "2026-12-07T10:00:00Z",
-        "html_url": "https://github.com/rirannda/Typest_editor/releases/tag/v0.2.2",
+        "html_url": "https://github.com/rirannda/Sumi/releases/tag/v0.2.2",
         "body": "Stable release 0.2.2",
         "assets": [
             {
@@ -99,7 +99,7 @@ SAMPLE_RELEASES = [
         "draft": False,
         "prerelease": False,
         "published_at": "2026-12-01T10:00:00Z",
-        "html_url": "https://github.com/rirannda/Typest_editor/releases/tag/v0.2.0",
+        "html_url": "https://github.com/rirannda/Sumi/releases/tag/v0.2.0",
         "body": "Older stable release",
         "assets": [
             {
@@ -120,7 +120,7 @@ SAMPLE_RELEASES = [
         "draft": True,
         "prerelease": False,
         "published_at": "2026-12-09T02:00:00Z",
-        "html_url": "https://github.com/rirannda/Typest_editor/releases/tag/v0.4.0",
+        "html_url": "https://github.com/rirannda/Sumi/releases/tag/v0.4.0",
         "body": "Draft",
         "assets": [
             {
