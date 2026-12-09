@@ -30,6 +30,8 @@ from .preview import PreviewView
 from .style import CANVAS, PAPERS, THEMES, apply_theme, get_theme
 from .project import DEFAULT_SHORTCUTS, project_preferences, validate_shortcuts
 from .tables import table_span
+from .desktop_entry_dialog import DesktopEntryDialog
+from .update_dialog import UpdateDialog
 from .sketch.dialog import SketchDialog
 from .sketch.pen_buttons import PenButtons
 from .sketch.preferences import Preferences
@@ -188,6 +190,7 @@ class Window(QMainWindow):
         band.addStretch()
         tool(band, "play", "コンパイル (F5)", self.compile)
         tool(band, "settings", "環境設定 (Ctrl+,)", self.preferences)
+        self.update_btn = tool(band, "refresh-cw", "更新を確認", self.check_updates, caption="更新を確認")
         self.zen_btn = QPushButton("Zen")
         self.zen_btn.setObjectName("ghost")
         self.zen_btn.setToolTip("Zen モード (F11)")
@@ -406,6 +409,10 @@ class Window(QMainWindow):
             "文書": [
                 ("compile", "コンパイル", self.compile),
                 (None, "typ-hl テーマ設定…", self.hl_theme),
+            ],
+            "ヘルプ": [
+                (None, "更新を確認…", self.check_updates),
+                (None, "アプリランチャーに登録…", self.register_app),
             ],
         }
         for name, entries in groups.items():
@@ -1350,6 +1357,14 @@ class Window(QMainWindow):
                     self.compile()
         except (OSError, UnicodeError) as exc:
             self.message(exc)
+
+    def check_updates(self):
+        dialog = UpdateDialog(self, settings=self.settings)
+        dialog.exec()
+
+    def register_app(self):
+        dialog = DesktopEntryDialog(self)
+        dialog.exec()
 
     def preferences(self):
         dialog = SettingsDialog(self.global_prefs, self)
