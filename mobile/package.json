@@ -1,0 +1,31 @@
+{
+  "name": "sumi-mobile",
+  "version": "0.2.1-mobile.3",
+  "private": true,
+  "type": "module",
+  "description": "Sumi mobile Typst editor for Android (Capacitor)",
+  "scripts": {
+    "prepare-assets": "node scripts/prepare-assets.mjs",
+    "dev": "npm run prepare-assets && vite",
+    "build": "npm run prepare-assets && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "android:sync": "npm run build && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/share": "^7.0.4",
+    "@capacitor/status-bar": "^7.0.6",
+    "@myriaddreamin/typst-ts-renderer": "0.7.0",
+    "@myriaddreamin/typst-ts-web-compiler": "0.7.0",
+    "@myriaddreamin/typst.ts": "0.7.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.3",
+    "vitest": "^3.1.1"
+  }
+}
