@@ -2,9 +2,9 @@
 import json
 import re
 
-from .style import THEMES
+from .style import THEMES, format_font_list
 
-RANGES = {"size": (8, 32), "tab": (1, 8), "delay": (100, 3000), "width": (30, 200)}
+RANGES = {"size": (8, 32), "ui_size": (8, 24), "tab": (1, 8), "delay": (100, 3000), "width": (30, 200)}
 CHOICES = {
     "paper": ("墨", "生成り", "白", "薄緑"),
     "zoom": ("幅に合わせる", "ページ全体", "100%"),
@@ -21,6 +21,7 @@ SHORTCUT_LABELS = {
     "undo": "元に戻す",
     "redo": "やり直す",
     "find": "検索",
+    "replace": "置換",
     "format": "文書を整形",
     "preferences": "環境設定",
     "bold": "太字",
@@ -28,8 +29,10 @@ SHORTCUT_LABELS = {
     "math": "数式",
     "table": "表",
     "toggle_side": "エクスプローラー",
+    "toggle_outline": "アウトライン",
     "toggle_git": "Git",
     "toggle_preview": "プレビュー",
+    "toggle_reference": "資料ビューアー",
     "zen_mode": "Zen モード",
     "compile": "コンパイル",
 }
@@ -44,6 +47,7 @@ DEFAULT_SHORTCUTS = {
     "undo": "Ctrl+Z",
     "redo": "Ctrl+Y",
     "find": "Ctrl+F",
+    "replace": "Ctrl+H",
     "format": "Ctrl+Shift+I",
     "preferences": "Ctrl+,",
     "bold": "Ctrl+B",
@@ -51,8 +55,10 @@ DEFAULT_SHORTCUTS = {
     "math": "Alt+M",
     "table": "Alt+T",
     "toggle_side": "Ctrl+Shift+B",
+    "toggle_outline": "",
     "toggle_git": "Ctrl+Shift+G",
     "toggle_preview": "Ctrl+Shift+P",
+    "toggle_reference": "Ctrl+Shift+R",
     "zen_mode": "F11",
     "compile": "F5",
 }
@@ -91,6 +97,13 @@ def project_preferences(root, defaults):
         elif key == "shortcuts":
             valid[key], errors = validate_shortcuts(value)
             invalid.extend(errors)
+        elif key in ("font_fallbacks", "ui_font_fallbacks"):
+            if isinstance(value, str):
+                valid[key] = value
+            elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+                valid[key] = format_font_list(value)
+            else:
+                invalid.append(key)
         elif (key not in defaults or type(value) is not type(defaults[key])
                 or key in RANGES and not RANGES[key][0] <= value <= RANGES[key][1]
                 or key in CHOICES and value not in CHOICES[key]):

@@ -1,8 +1,57 @@
-from PySide6.QtGui import QColor, QPalette
+import os
+
+from PySide6.QtGui import QColor, QFont, QPalette
 
 PAPERS = {"墨": "#131816", "生成り": "#fffef9", "白": "#ffffff", "薄緑": "#f6faf0"}
 
 DEFAULT_THEME = "墨 (Zen)"
+
+DEFAULT_EDITOR_FONT = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
+DEFAULT_EDITOR_FALLBACKS = (
+    "BIZ UDGothic, Yu Gothic UI, Meiryo"
+    if os.name == "nt"
+    else "Noto Sans Mono CJK JP, Noto Sans CJK JP"
+)
+DEFAULT_UI_FONT = "Yu Gothic UI" if os.name == "nt" else "Noto Sans CJK JP"
+DEFAULT_UI_FALLBACKS = (
+    "Meiryo, Segoe UI"
+    if os.name == "nt"
+    else "DejaVu Sans, Sans Serif"
+)
+
+
+def parse_font_families(primary: str = "", fallbacks: str | list[str] | tuple[str, ...] = "") -> list[str]:
+    """Parse primary font and fallbacks into an ordered deduplicated family list."""
+    raw: list[str] = []
+    if isinstance(primary, str):
+        raw.extend(part.strip() for part in primary.split(","))
+    if isinstance(fallbacks, str):
+        raw.extend(part.strip() for part in fallbacks.split(","))
+    elif isinstance(fallbacks, (list, tuple)):
+        for item in fallbacks:
+            if isinstance(item, str):
+                raw.extend(part.strip() for part in item.split(","))
+    seen: set[str] = set()
+    result: list[str] = []
+    for name in raw:
+        if name and name not in seen:
+            seen.add(name)
+            result.append(name)
+    return result
+
+
+def format_font_list(families: list[str] | tuple[str, ...]) -> str:
+    return ", ".join(parse_font_families("", list(families)))
+
+
+def make_font(primary: str, fallbacks: str | list[str], size: int) -> QFont:
+    font = QFont()
+    families = parse_font_families(primary, fallbacks)
+    if families:
+        font.setFamilies(families)
+    font.setPointSize(int(size))
+    return font
+
 
 THEMES = {
     "墨 (Zen)": {
@@ -149,7 +198,9 @@ def get_theme(name: str | None = None) -> dict:
 def build_stylesheet(t: dict) -> str:
     return f"""
 QMainWindow, QDialog, QWidget#base {{ background: {t['window']}; }}
-QWidget#top, QWidget#paneHead {{ background: {t['surface']}; border-bottom: 1px solid {t['border']}; }}
+QMainWindow::separator {{ background: {t['border']}; width: 2px; height: 2px; }}
+QMainWindow::separator:hover {{ background: {t['accent']}; }}
+QWidget#top, QWidget#paneHead, QWidget#findBar {{ background: {t['surface']}; border-bottom: 1px solid {t['border']}; }}
 QWidget#zenBar {{ background: {t['window']}; border-bottom: 1px solid {t['border']}; }}
 QLabel#brand {{ font: 600 18px Georgia, serif; color: {t['brand']}; letter-spacing: 0.5px; }}
 QMenuBar {{ background: transparent; padding: 0; color: {t['text']}; }}
@@ -171,6 +222,23 @@ QPushButton#ghost {{ background: transparent; border: none; color: {t['sub']}; p
 QPushButton#ghost:hover {{ background: {t['hover']}; color: {t['text']}; }}
 QLabel#sub {{ color: {t['sub']}; }}
 QLabel#section {{ font-weight: 600; color: {t['section']}; }}
+QLabel#errorLabel {{ color: {t['error_fg']}; }}
+QDockWidget {{ color: {t['section']}; }}
+QDockWidget::title {{
+ background: {t['surface']}; color: {t['section']}; padding: 5px 10px;
+ border-bottom: 1px solid {t['border']}; font-weight: 600; text-align: left; }}
+QDockWidget::close-button, QDockWidget::float-button {{
+ border: none; background: transparent; border-radius: 3px; padding: 2px; }}
+QDockWidget::close-button:hover, QDockWidget::float-button:hover {{ background: {t['hover']}; }}
+QTabBar {{ background: {t['surface']}; }}
+QTabBar::tab {{
+ background: {t['side']}; color: {t['sub']}; padding: 6px 12px; margin-right: 1px;
+ border: none; border-bottom: 2px solid transparent; }}
+QTabBar::tab:hover {{ background: {t['hover']}; color: {t['text']}; }}
+QTabBar::tab:selected {{
+ background: {t['surface']}; color: {t['section']}; font-weight: 600;
+ border-bottom: 2px solid {t['accent']}; }}
+QTabWidget#referenceTabs::pane {{ border: none; background: {t['canvas']}; }}
 QWidget#side, QTreeView, QListWidget {{ background: {t['side']}; border: 0; color: {t['text']}; }}
 QTreeView, QListWidget {{ outline: none; }}
 QTreeView::item, QListWidget::item {{ min-height: 27px; padding: 1px 4px; border-radius: 3px; }}

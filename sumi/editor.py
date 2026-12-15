@@ -166,9 +166,22 @@ class Editor(QPlainTextEdit):
         self.zen_padding = 0
         self.typst_mode = True
         self.selection_bg, self.selection_fg = "#2d4b3f", "#eef7f1"
+        self._multi_selections: list[QTextEdit.ExtraSelection] = []
+        self._search_highlights: list[QTextEdit.ExtraSelection] = []
         self.multi_cursors: list[QTextCursor] = []
         self._column_dragging = False
         self._column_anchor: tuple[int, int] | None = None
+
+    def setFont(self, font):
+        super().setFont(font)
+        self.gutter.setFont(font)
+
+    def _apply_extra_selections(self):
+        self.setExtraSelections([*self._search_highlights, *self._multi_selections])
+
+    def set_search_highlights(self, selections: list[QTextEdit.ExtraSelection]):
+        self._search_highlights = list(selections)
+        self._apply_extra_selections()
 
     def set_typst_mode(self, enabled: bool):
         enabled = bool(enabled)
@@ -191,7 +204,8 @@ class Editor(QPlainTextEdit):
             self.multi_cursors = []
             self._column_dragging = False
             self._column_anchor = None
-            self.setExtraSelections([])
+            self._multi_selections = []
+            self._apply_extra_selections()
             self.viewport().update()
 
     def _cursor_block_col(self, pos) -> tuple[int, int]:
@@ -224,7 +238,8 @@ class Editor(QPlainTextEdit):
                 extra.format.setBackground(QColor(self.selection_bg))
                 extra.format.setForeground(QColor(self.selection_fg))
                 selections.append(extra)
-        self.setExtraSelections(selections)
+        self._multi_selections = selections
+        self._apply_extra_selections()
         if self.multi_cursors:
             self.setTextCursor(QTextCursor(self.multi_cursors[-1]))
         self.viewport().update()
