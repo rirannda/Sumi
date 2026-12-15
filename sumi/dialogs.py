@@ -1,16 +1,17 @@
 import json
-import os
 import re
 from PySide6.QtCore import Qt, QTimer, QSize, QEvent
-from PySide6.QtGui import QFont, QIcon, QKeySequence, QTextCursor
+from PySide6.QtGui import QIcon, QKeySequence, QTextCursor
 from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox,
-    QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
-    QPlainTextEdit, QPushButton, QDoubleSpinBox, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget, QColorDialog, QScrollArea)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFontComboBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QKeySequenceEdit,
+    QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QDoubleSpinBox, QSpinBox,
+    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QColorDialog, QScrollArea)
 from .core import ASSETS, table_source
 from .tables import table_grid
 from .project import CHOICES, DEFAULT_SHORTCUTS, RANGES, SHORTCUT_LABELS
+from .style import (DEFAULT_EDITOR_FALLBACKS, DEFAULT_EDITOR_FONT, DEFAULT_THEME,
+                    DEFAULT_UI_FALLBACKS, DEFAULT_UI_FONT, format_font_list, make_font, parse_font_families)
 from .math_palette import CATEGORIES, fill_operands, matrix
 from .editor import char_index, units
 from .jobs import RenderQueue
@@ -356,26 +357,181 @@ class TableDialog(QDialog):
         return result
 
 
-from .style import DEFAULT_THEME
-
-DEFAULTS = dict(font="Consolas" if os.name == "nt" else "DejaVu Sans Mono",
-    size=13, tab=2, guides=True, numbers=True, wrap=True, indent=True, completion=True,
+DEFAULTS = dict(
+    font=DEFAULT_EDITOR_FONT,
+    font_fallbacks=DEFAULT_EDITOR_FALLBACKS,
+    size=13,
+    ui_font=DEFAULT_UI_FONT,
+    ui_font_fallbacks=DEFAULT_UI_FALLBACKS,
+    ui_size=10,
+    tab=2, guides=True, numbers=True, wrap=True, indent=True, completion=True,
     live=True, delay=450, autosave=True, format=True, compile=True, width=88,
-    paper="墨", theme=DEFAULT_THEME, hl=False, zoom="幅に合わせる")
+    paper="墨", theme=DEFAULT_THEME, hl=False, zoom="幅に合わせる",
+)
+
+
+class FontStackEditor(QWidget):
+    """Primary font + ordered fallback family editor with live preview."""
+
+    def __init__(self, primary: str, fallbacks: str, size_box: QSpinBox, parent=None):
+        super().__init__(parent)
+        self.size_box = size_box
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        primary_row = QHBoxLayout()
+        primary_row.setContentsMargins(0, 0, 0, 0)
+        primary_row.addWidget(QLabel("メイン"))
+        self.primary_combo = QFontComboBox()
+        self.primary_combo.setEditable(True)
+        self.primary_combo.setInsertPolicy(QComboBox.NoInsert)
+        self.primary_combo.setCurrentText(primary)
+        primary_row.addWidget(self.primary_combo, 1)
+        primary_row.addWidget(QLabel("サイズ (pt)"))
+        primary_row.addWidget(size_box)
+        layout.addLayout(primary_row)
+
+        fb_label = QLabel("フォールバック（上から順に適用・ドラッグまたはボタンで並び替え）")
+        fb_label.setObjectName("sub")
+        layout.addWidget(fb_label)
+
+        self.fallback_list = QListWidget()
+        self.fallback_list.setMaximumHeight(92)
+        self.fallback_list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.fallback_list.setDefaultDropAction(Qt.MoveAction)
+        for family in parse_font_families("", fallbacks):
+            self.fallback_list.addItem(family)
+        layout.addWidget(self.fallback_list)
+
+        controls = QHBoxLayout()
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(5)
+        self.add_combo = QFontComboBox()
+        self.add_combo.setEditable(True)
+        self.add_combo.setInsertPolicy(QComboBox.NoInsert)
+        controls.addWidget(self.add_combo, 1)
+        self.add_btn = QPushButton("追加")
+        self.add_btn.setAutoDefault(False)
+        self.add_btn.clicked.connect(self.add_fallback)
+        controls.addWidget(self.add_btn)
+        self.up_btn = QPushButton("↑")
+        self.up_btn.setAutoDefault(False)
+        self.up_btn.setToolTip("優先順位を上げる")
+        self.up_btn.clicked.connect(lambda: self.move_selected(-1))
+        controls.addWidget(self.up_btn)
+        self.down_btn = QPushButton("↓")
+        self.down_btn.setAutoDefault(False)
+        self.down_btn.setToolTip("優先順位を下げる")
+        self.down_btn.clicked.connect(lambda: self.move_selected(1))
+        controls.addWidget(self.down_btn)
+        self.remove_btn = QPushButton("削除")
+        self.remove_btn.setAutoDefault(False)
+        self.remove_btn.clicked.connect(self.remove_selected)
+        controls.addWidget(self.remove_btn)
+        layout.addLayout(controls)
+
+        self.sample = QLabel("AaBbCc 0123 日本語テキスト $x^2 + y^2$")
+        self.sample.setTextFormat(Qt.PlainText)
+        self.sample.setWordWrap(True)
+        layout.addWidget(self.sample)
+
+        self.primary_combo.currentTextChanged.connect(self.update_preview)
+        self.size_box.valueChanged.connect(self.update_preview)
+        self.fallback_list.model().rowsMoved.connect(self.update_preview)
+        self.update_preview()
+
+    def add_fallback(self, family: str | None = None):
+        name = (family if isinstance(family, str) else self.add_combo.currentText()).strip()
+        if not name:
+            return
+        existing = [self.fallback_list.item(i).text() for i in range(self.fallback_list.count())]
+        if name not in existing:
+            self.fallback_list.addItem(name)
+            self.fallback_list.setCurrentRow(self.fallback_list.count() - 1)
+            self.update_preview()
+
+    def move_selected(self, delta: int):
+        row = self.fallback_list.currentRow()
+        if row < 0:
+            return
+        target = row + delta
+        if not 0 <= target < self.fallback_list.count():
+            return
+        item = self.fallback_list.takeItem(row)
+        self.fallback_list.insertItem(target, item)
+        self.fallback_list.setCurrentRow(target)
+        self.update_preview()
+
+    def remove_selected(self):
+        row = self.fallback_list.currentRow()
+        if row >= 0:
+            self.fallback_list.takeItem(row)
+            self.update_preview()
+
+    def set_fallbacks(self, fallbacks: str | list[str]):
+        self.fallback_list.clear()
+        for family in parse_font_families("", fallbacks):
+            self.fallback_list.addItem(family)
+        self.update_preview()
+
+    def primary(self) -> str:
+        return self.primary_combo.currentText().strip()
+
+    def fallbacks(self) -> str:
+        items = [self.fallback_list.item(i).text() for i in range(self.fallback_list.count())]
+        return format_font_list(items)
+
+    def update_preview(self, *_):
+        self.sample.setFont(make_font(self.primary(), self.fallbacks(), self.size_box.value()))
 
 
 class SettingsDialog(QDialog):
     def __init__(self, prefs, parent=None):
         super().__init__(parent)
         self.setWindowTitle("環境設定")
-        self.resize(520, 440)
+        self.resize(580, 520)
         outer = QVBoxLayout(self)
         tabs = QTabWidget()
         outer.addWidget(tabs)
         self.widgets = {}
+
+        # Font tab (Editor & UI fonts with fallback lists)
+        font_tab = QWidget()
+        font_outer = QVBoxLayout(font_tab)
+        editor_group = QGroupBox("エディターフォント")
+        editor_layout = QVBoxLayout(editor_group)
+        editor_size = spin(*RANGES["size"], prefs["size"])
+        self.editor_font_editor = FontStackEditor(
+            prefs.get("font", DEFAULTS["font"]),
+            prefs.get("font_fallbacks", DEFAULTS["font_fallbacks"]),
+            editor_size,
+            editor_group,
+        )
+        editor_layout.addWidget(self.editor_font_editor)
+        font_outer.addWidget(editor_group)
+
+        ui_group = QGroupBox("UI フォント")
+        ui_layout = QVBoxLayout(ui_group)
+        ui_size = spin(*RANGES["ui_size"], prefs.get("ui_size", DEFAULTS["ui_size"]))
+        self.ui_font_editor = FontStackEditor(
+            prefs.get("ui_font", DEFAULTS["ui_font"]),
+            prefs.get("ui_font_fallbacks", DEFAULTS["ui_font_fallbacks"]),
+            ui_size,
+            ui_group,
+        )
+        ui_layout.addWidget(self.ui_font_editor)
+        font_outer.addWidget(ui_group)
+        font_outer.addStretch()
+
+        self.widgets["size"] = editor_size
+        self.widgets["ui_size"] = ui_size
+        tabs.addTab(font_tab, "フォント")
+
         groups = [
-            ("エディター", [("font", "フォント"), ("size", "文字サイズ (pt)"), ("tab", "タブ幅"),
-             ("numbers", "行番号"), ("wrap", "長い行の折り返し"), ("indent", "自動インデント"), ("guides", "インデントガイド"), ("completion", "入力時の補完"), ("theme", "カラーパレット"), ("paper", "原稿エディターの背景")]),
+            ("エディター", [("tab", "タブ幅"), ("numbers", "行番号"), ("wrap", "長い行の折り返し"),
+             ("indent", "自動インデント"), ("guides", "インデントガイド"), ("completion", "入力時の補完"),
+             ("theme", "カラーパレット"), ("paper", "原稿エディターの背景")]),
             ("プレビュー", [("live", "入力時に自動更新"), ("delay", "更新までの待機 (ms)"), ("zoom", "初期倍率")]),
             ("ファイル", [("autosave", "フォーカスを外したときに保存"), ("format", "保存時に Typstyle で整形"),
              ("width", "整形の行幅"), ("compile", "保存時にコンパイル"), ("hl", "新規文書で typ-hl を既定にする")])]
@@ -388,9 +544,6 @@ class SettingsDialog(QDialog):
                 if isinstance(value, bool):
                     box = QCheckBox()
                     box.setChecked(value)
-                elif key == "font":
-                    box = QFontComboBox()
-                    box.setCurrentFont(QFont(value))
                 elif key in ("paper", "zoom", "theme"):
                     box = QComboBox()
                     box.addItems(CHOICES[key])
@@ -455,7 +608,12 @@ class SettingsDialog(QDialog):
         super().accept()
 
     def values(self):
-        result = {}
+        result = {
+            "font": self.editor_font_editor.primary() or DEFAULTS["font"],
+            "font_fallbacks": self.editor_font_editor.fallbacks(),
+            "ui_font": self.ui_font_editor.primary() or DEFAULTS["ui_font"],
+            "ui_font_fallbacks": self.ui_font_editor.fallbacks(),
+        }
         for k, w in self.widgets.items():
             if isinstance(w, QCheckBox):
                 result[k] = w.isChecked()

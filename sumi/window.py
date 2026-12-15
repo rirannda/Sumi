@@ -11,23 +11,25 @@ from uuid import uuid4
 
 from PySide6.QtCore import (Qt, QBuffer, QByteArray, QDate, QIODevice, QMimeData, QSettings, QSize, QMargins,
                             QTimer, QStandardPaths, QUrl)
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QPalette, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPalette, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDockWidget, QFileDialog,
     QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPlainTextEdit, QPushButton,
-    QSplitter, QStackedWidget, QToolButton, QTreeView, QVBoxLayout, QWidget)
+    QStackedWidget, QTabWidget, QToolButton, QTreeView, QVBoxLayout, QWidget)
 
 from .core import ASSETS, Formatter, atomic_write, copy_entry, install_highlighter, math_span, move_entry, new_source
 from .dialogs import DEFAULTS, EquationDialog, SettingsDialog, TableDialog, ThemeDialog
 from .editor import Editor
+from .find_replace import FindReplaceBar
 from .git_panel import GitPanel
 from .jobs import RenderQueue
 from .notes import (PERIODS, create_note, format_note_commit_message, infer_note_metadata,
                     jst_today, load_presets, note_paths)
 from .preview import ImagePreview, PreviewView
-from .style import CANVAS, PAPERS, THEMES, apply_theme, get_theme
+from .reference_panel import REFERENCE_EXTENSIONS, ReferencePanel
+from .style import CANVAS, PAPERS, THEMES, apply_theme, make_font
 from .project import DEFAULT_SHORTCUTS, project_preferences, validate_shortcuts
 from .tables import table_span
 from .desktop_entry_dialog import DesktopEntryDialog
@@ -147,8 +149,12 @@ class Window(QMainWindow):
         self.resize(1340, 840)
         if geometry := self.settings.value("geometry"):
             self.restoreGeometry(geometry)
-        if sizes := self.settings.value("splitter"):
-            self.split.restoreState(sizes)
+        if dock_state := self.settings.value("dock_state"):
+            self.restoreState(dock_state)
+        saved_refs = self._load_reference_files()
+        if saved_refs:
+            active_idx = self.settings.value("reference/active_index", -1, type=int)
+            self.reference_panel.load_files(saved_refs, active_index=active_idx)
         start = Path(initial).resolve() if initial else None
         last = self.settings.value("root", "")
         if not start and last and Path(last).is_dir():
@@ -163,14 +169,32 @@ class Window(QMainWindow):
         self.set_project(root, start if start.is_file() else None)
         QApplication.instance().applicationStateChanged.connect(self.app_state)
 
+    def _make_dock(self, title: str, object_name: str, widget: QWidget) -> QDockWidget:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(object_name)
+        dock.setFeatures(
+            QDockWidget.DockWidgetMovable
+            | QDockWidget.DockWidgetClosable
+            | QDockWidget.DockWidgetFloatable
+        )
+        dock.setAllowedAreas(Qt.AllDockWidgetAreas)
+        dock.setWidget(widget)
+        return dock
+
     def build(self):
         self.zen_mode = False
-        self._zen_restore = (True, True)
-        base, outer = pane("base")
-        self.setCentralWidget(base)
+        self._zen_dock_state: dict[QDockWidget, bool] = {}
+        self.setDockOptions(
+            QMainWindow.AnimatedDocks
+            | QMainWindow.AllowNestedDocks
+            | QMainWindow.AllowTabbedDocks
+            | QMainWindow.GroupedDragging
+        )
+        self.setTabPosition(Qt.AllDockWidgetAreas, QTabWidget.North)
 
+        top_wrap, top_layout = pane("base")
         self.top_bar, band = row("top", 44, 12)
-        outer.addWidget(self.top_bar)
+        top_layout.addWidget(self.top_bar)
         mark = QLabel()
         mark.setPixmap(self.windowIcon().pixmap(22, 22))
         band.addWidget(mark)
@@ -196,6 +220,7 @@ class Window(QMainWindow):
         ]:
             tool(band, glyph, title, fn)
         band.addStretch()
+        self.reference_btn = tool(band, "book-open", "資料ビューアー (Ctrl+Shift+R)", self.toggle_reference_pane)
         tool(band, "play", "コンパイル (F5)", self.compile)
         tool(band, "settings", "環境設定 (Ctrl+,)", self.preferences)
         self.update_btn = tool(band, "refresh-cw", "更新を確認", self.check_updates, caption="更新を確認")
@@ -215,50 +240,53 @@ class Window(QMainWindow):
         zbar.addStretch()
         zen_preview = QPushButton("プレビュー")
         zen_preview.setObjectName("ghost")
-        zen_preview.clicked.connect(lambda: self.preview_pane.setVisible(self.preview_pane.isHidden()))
+        zen_preview.clicked.connect(self.toggle_preview_pane)
         zbar.addWidget(zen_preview)
+        zen_ref = QPushButton("資料")
+        zen_ref.setObjectName("ghost")
+        zen_ref.clicked.connect(self.toggle_reference_pane)
+        zbar.addWidget(zen_ref)
         zen_exit = QPushButton("Zen 終了 (F11)")
         zen_exit.setObjectName("ghost")
         zen_exit.clicked.connect(lambda: self.set_zen_mode(False))
         zbar.addWidget(zen_exit)
         self.zen_bar.hide()
-        outer.addWidget(self.zen_bar)
+        top_layout.addWidget(self.zen_bar)
+        self.setMenuWidget(top_wrap)
 
-        self.split = QSplitter(Qt.Horizontal)
-        self.split.setHandleWidth(1)
-        self.split.setChildrenCollapsible(False)
-        outer.addWidget(self.split, 1)
-        self.sidebar, side = pane("side")
-        self.sidebar.setMinimumWidth(190)
-        self.split.addWidget(self.sidebar)
-        head, h = row("paneHead", 34, 8)
-        self.explorer_tab_btn = QToolButton()
-        self.explorer_tab_btn.setIcon(icon("folder"))
-        self.explorer_tab_btn.setIconSize(QSize(15, 15))
-        self.explorer_tab_btn.setText("エクスプローラー")
-        self.explorer_tab_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.explorer_tab_btn.setCheckable(True)
-        self.explorer_tab_btn.setChecked(True)
-        self.explorer_tab_btn.clicked.connect(lambda: self.set_side_mode("explorer"))
-        h.addWidget(self.explorer_tab_btn)
-        self.git_tab_btn = QToolButton()
-        self.git_tab_btn.setIcon(icon("git-branch"))
-        self.git_tab_btn.setIconSize(QSize(15, 15))
-        self.git_tab_btn.setText("Git")
-        self.git_tab_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.git_tab_btn.setCheckable(True)
-        self.git_tab_btn.clicked.connect(lambda: self.set_side_mode("git"))
-        h.addWidget(self.git_tab_btn)
-        h.addStretch()
-        self.new_file_side_btn = tool(h, "file-plus", "ファイルを作成", self.new_file)
-        side.addWidget(head)
-        self.side_stack = QStackedWidget()
-        side.addWidget(self.side_stack, 1)
+        # Central editor pane
+        middle, mid = pane("base")
+        self.setCentralWidget(middle)
+        self.editor_head, h = row("paneHead", 34, 10)
+        tool(h, "panel-left", "エクスプローラーを切り替え", self.toggle_side)
+        self.filename = label("ソース", "section")
+        h.addWidget(self.filename, 1)
+        self.save_state = label("", "sub")
+        h.addWidget(self.save_state)
+        mid.addWidget(self.editor_head)
+        self.editor = Editor()
+        self.editor.setObjectName("source")
+        self.find_bar = FindReplaceBar(self.editor, middle)
+        self.find_bar.statusMessage.connect(lambda msg: self.info.setText(msg))
+        mid.addWidget(self.find_bar)
+        mid.addWidget(self.editor, 1)
+        self.editor.textChanged.connect(self.changed)
+        self.editor.cursorPositionChanged.connect(self.cursor_update)
+        self.editor.imagePasted.connect(self.paste_image)
+        self.editor.editMath.connect(lambda: self.math(edit=True))
+        self.editor.editSketch.connect(lambda: self.sketch(edit=True))
+        self.editor.sketch_target = self.sketch_target
+        self.editor.editTable.connect(lambda: self.table(edit=True))
+        self.editor.lostFocus.connect(self.blur_save)
+
+        # Explorer dock
         explorer_page, exp = pane("side")
+        explorer_page.setMinimumWidth(180)
         project, h = row("projectHead", 32, 10)
         tool(h, "folder-open", "プロジェクトを切り替え", self.open_folder)
         self.project_name = label("", "section")
         h.addWidget(self.project_name, 1)
+        tool(h, "file-plus", "ファイルを作成", self.new_file)
         exp.addWidget(project)
         self.model = QFileSystemModel(self)
         self.icon_provider = FileIcons()
@@ -285,41 +313,24 @@ class Window(QMainWindow):
             shortcut = QShortcut(QKeySequence(seq), self.tree)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(fn)
-        exp.addWidget(self.tree, 3)
-        head, h = row("paneHead", 30, 12)
-        h.addWidget(label("アウトライン", "sub"))
-        h.addStretch()
-        exp.addWidget(head)
+        exp.addWidget(self.tree, 1)
+        self.explorer_dock = self._make_dock("エクスプローラー", "dock_explorer", explorer_page)
+        self.sidebar = self.explorer_dock
+
+        # Outline dock
         self.outline = QListWidget()
         self.outline.itemClicked.connect(self.jump_heading)
-        exp.addWidget(self.outline, 2)
-        self.side_stack.addWidget(explorer_page)
+        self.outline_dock = self._make_dock("アウトライン", "dock_outline", self.outline)
+
+        # Git dock
         self.git_panel = GitPanel(self)
         self.git_panel.noteCommitFillRequested.connect(self.fill_note_commit_message)
         self.git_panel.statusMessage.connect(lambda msg: self.info.setText(msg))
-        self.side_stack.addWidget(self.git_panel)
-        middle, mid = pane("base")
-        self.split.addWidget(middle)
-        self.editor_head, h = row("paneHead", 34, 10)
-        tool(h, "panel-left", "サイドバーを切り替え", self.toggle_side)
-        self.filename = label("ソース", "section")
-        h.addWidget(self.filename, 1)
-        self.save_state = label("", "sub")
-        h.addWidget(self.save_state)
-        mid.addWidget(self.editor_head)
-        self.editor = Editor()
-        self.editor.setObjectName("source")
-        mid.addWidget(self.editor)
-        self.editor.textChanged.connect(self.changed)
-        self.editor.cursorPositionChanged.connect(self.cursor_update)
-        self.editor.imagePasted.connect(self.paste_image)
-        self.editor.editMath.connect(lambda: self.math(edit=True))
-        self.editor.editSketch.connect(lambda: self.sketch(edit=True))
-        self.editor.sketch_target = self.sketch_target
-        self.editor.editTable.connect(lambda: self.table(edit=True))
-        self.editor.lostFocus.connect(self.blur_save)
-        self.preview_pane, prev = pane("preview")
-        self.split.addWidget(self.preview_pane)
+        self.git_dock = self._make_dock("Git", "dock_git", self.git_panel)
+        self.git_dock.visibilityChanged.connect(lambda visible: self.git_panel.refresh() if visible else None)
+
+        # Preview dock
+        preview_widget, prev = pane("preview")
         self.preview_head, h = row("paneHead", 34, 10)
         tool(h, "eye", "プレビューを更新", self.compile)
         h.addWidget(label("プレビュー", "section"))
@@ -334,6 +345,7 @@ class Window(QMainWindow):
         self.pdf = QPdfDocument(self)
         self.view = PreviewView()
         self.view.sourceRequested.connect(self.jump_to_source)
+        self.view.zoomRequested.connect(self.zoom)
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
         self.view.setDocumentMargins(QMargins(24, 20, 24, 20))
         self.view.setPageSpacing(14)
@@ -344,6 +356,7 @@ class Window(QMainWindow):
         self.view.setDocument(self.pdf)
         self.image_preview = ImagePreview(self)
         self.image_preview.set_canvas_color(CANVAS)
+        self.image_preview.zoomRequested.connect(self.zoom)
         self.preview_stack = QStackedWidget()
         self.preview_stack.addWidget(self.view)
         self.preview_stack.addWidget(self.image_preview)
@@ -354,10 +367,24 @@ class Window(QMainWindow):
         self.error.setObjectName("error")
         self.error.hide()
         prev.addWidget(self.error)
-        self.split.setSizes([206, 555, 579])
-        self.split.setStretchFactor(0, 0)
-        self.split.setStretchFactor(1, 1)
-        self.split.setStretchFactor(2, 1)
+        self.preview_dock = self._make_dock("プレビュー", "dock_preview", preview_widget)
+        self.preview_pane = self.preview_dock
+
+        # Reference material viewer dock (textbooks, PDFs, reference images)
+        self.reference_panel = ReferencePanel(self)
+        self.reference_panel.statusMessage.connect(lambda msg: self.info.setText(msg))
+        self.reference_panel.tabsChanged.connect(self._save_reference_tabs)
+        self.reference_dock = self._make_dock("資料ビューアー", "dock_reference", self.reference_panel)
+
+        self.all_docks = [
+            self.explorer_dock,
+            self.git_dock,
+            self.outline_dock,
+            self.preview_dock,
+            self.reference_dock,
+        ]
+        self.reset_layout()
+
         self.info = label("準備中", "sub")
         self.position = label("", "sub")
         self.pages = label("", "sub")
@@ -365,6 +392,24 @@ class Window(QMainWindow):
         for widget in (self.position, self.pages):
             self.statusBar().addPermanentWidget(widget)
         self.menus()
+
+    def reset_layout(self):
+        for dock in self.all_docks:
+            dock.setFloating(False)
+            self.removeDockWidget(dock)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.explorer_dock)
+        self.splitDockWidget(self.explorer_dock, self.outline_dock, Qt.Vertical)
+        self.tabifyDockWidget(self.explorer_dock, self.git_dock)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.preview_dock)
+        self.splitDockWidget(self.preview_dock, self.reference_dock, Qt.Vertical)
+        self.explorer_dock.show()
+        self.git_dock.show()
+        self.outline_dock.show()
+        self.preview_dock.show()
+        self.reference_dock.hide()
+        self.explorer_dock.raise_()
+        self.resizeDocks([self.explorer_dock, self.preview_dock], [220, 560], Qt.Horizontal)
+        self.resizeDocks([self.explorer_dock, self.outline_dock], [480, 240], Qt.Vertical)
 
     def _load_shortcuts(self):
         try:
@@ -399,6 +444,7 @@ class Window(QMainWindow):
                 ("undo", "元に戻す", self.editor.undo),
                 ("redo", "やり直す", self.editor.redo),
                 ("find", "検索…", self.find),
+                ("replace", "置換…", self.replace),
                 ("format", "文書を整形", self.format_document),
                 ("preferences", "環境設定…", self.preferences),
             ],
@@ -413,9 +459,12 @@ class Window(QMainWindow):
             ],
             "表示": [
                 ("toggle_side", "エクスプローラー", self.toggle_side),
+                ("toggle_outline", "アウトライン", self.toggle_outline_pane),
                 ("toggle_git", "Git", self.toggle_git_pane),
-                ("toggle_preview", "プレビュー", lambda: self.preview_pane.setVisible(self.preview_pane.isHidden())),
+                ("toggle_preview", "プレビュー", self.toggle_preview_pane),
+                ("toggle_reference", "資料ビューアー", self.toggle_reference_pane),
                 ("zen_mode", "Zen モード", self.toggle_zen_mode),
+                (None, "レイアウトをリセット", self.reset_layout),
                 (None, "幅に合わせる", lambda: self.set_zoom("幅に合わせる")),
                 (None, "ページ全体", lambda: self.set_zoom("ページ全体")),
             ],
@@ -475,46 +524,94 @@ class Window(QMainWindow):
             return
         self.zen_mode = enabled
         if enabled:
-            self._zen_restore = (not self.sidebar.isHidden(), not self.preview_pane.isHidden())
+            self._zen_dock_state = {dock: not dock.isHidden() for dock in self.all_docks}
+            self._zen_active_docks = [dock for dock in self.all_docks if self._is_dock_active(dock)]
             self.top_bar.hide()
-            self.sidebar.hide()
             self.editor_head.hide()
             self.preview_head.hide()
             self.statusBar().hide()
+            for dock in (self.explorer_dock, self.git_dock, self.outline_dock, self.reference_dock):
+                dock.hide()
             self.zen_bar.show()
             self.editor.zen_padding = 48
         else:
-            side_visible, prev_visible = self._zen_restore
             self.zen_bar.hide()
             self.top_bar.show()
             self.editor_head.show()
             self.preview_head.show()
             self.statusBar().show()
-            self.sidebar.setVisible(side_visible)
-            self.preview_pane.setVisible(prev_visible)
+            for dock, was_visible in self._zen_dock_state.items():
+                dock.setVisible(was_visible)
+            for dock in getattr(self, "_zen_active_docks", ()):
+                if not dock.isHidden():
+                    dock.raise_()
             self.editor.zen_padding = 0
         self.editor.update_gutter()
         self.editor.setFocus()
 
+    def _is_dock_active(self, dock: QDockWidget) -> bool:
+        if dock.isHidden():
+            return False
+        if self.isVisible() and self.tabifiedDockWidgets(dock):
+            return not dock.visibleRegion().isEmpty()
+        return True
+
+    def _toggle_dock(self, dock: QDockWidget) -> bool:
+        if self._is_dock_active(dock):
+            dock.hide()
+            return False
+        dock.show()
+        dock.raise_()
+        return True
+
     def toggle_side(self):
-        self.sidebar.setVisible(self.sidebar.isHidden())
+        self._toggle_dock(self.explorer_dock)
+
+    def toggle_outline_pane(self):
+        self._toggle_dock(self.outline_dock)
+
+    def toggle_preview_pane(self):
+        self._toggle_dock(self.preview_dock)
+
+    def toggle_reference_pane(self):
+        self._toggle_dock(self.reference_dock)
+
+    def open_in_reference(self, path: Path):
+        if self.reference_panel.load_file(path):
+            self.reference_dock.show()
+            self.reference_dock.raise_()
+
+    def _load_reference_files(self) -> list[Path]:
+        raw = self.settings.value("reference/files", "")
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [Path(p) for p in parsed if isinstance(p, str) and Path(p).is_file()]
+            except (TypeError, ValueError):
+                pass
+        legacy = self.settings.value("reference/file", "")
+        if legacy and Path(legacy).is_file():
+            return [Path(legacy)]
+        return []
+
+    def _save_reference_tabs(self, paths: list[str], active_index: int):
+        self.settings.setValue("reference/files", json.dumps(paths, ensure_ascii=False))
+        self.settings.setValue("reference/active_index", int(active_index))
+        active_path = paths[active_index] if 0 <= active_index < len(paths) else ""
+        self.settings.setValue("reference/file", active_path)
 
     def set_side_mode(self, mode):
         is_git = mode == "git"
-        self.side_stack.setCurrentIndex(1 if is_git else 0)
-        self.explorer_tab_btn.setChecked(not is_git)
-        self.git_tab_btn.setChecked(is_git)
-        self.new_file_side_btn.setVisible(not is_git)
-        if self.sidebar.isHidden():
-            self.sidebar.show()
+        target = self.git_dock if is_git else self.explorer_dock
+        target.show()
+        target.raise_()
         if is_git:
             self.git_panel.refresh()
 
     def toggle_git_pane(self):
-        if not self.sidebar.isHidden() and self.side_stack.currentIndex() == 1:
-            self.sidebar.hide()
-        else:
-            self.set_side_mode("git")
+        if self._toggle_dock(self.git_dock):
+            self.git_panel.refresh()
 
     def _note_metadata_map(self):
         try:
@@ -559,6 +656,7 @@ class Window(QMainWindow):
         if path:
             self.tree.setCurrentIndex(self.model.index(str(path)))
         self.git_panel.set_root(root)
+        self.reference_panel.default_dir = root
         self.update_git_note_mode()
 
     def _is_editable_file(self) -> bool:
@@ -687,6 +785,8 @@ class Window(QMainWindow):
 
         self.outline_update()
         self.update_git_note_mode()
+        if self.find_bar.isVisible():
+            self.find_bar.refresh_matches(jump=False)
         return True
 
     def leave(self):
@@ -735,7 +835,7 @@ class Window(QMainWindow):
             self.tree.setCurrentIndex(idx)
 
     def _refresh_after_fs_change(self):
-        if self.side_stack.currentIndex() == 1:
+        if self.git_dock.isVisible():
             self.git_panel.refresh()
 
     def tree_menu(self, pos):
@@ -745,6 +845,9 @@ class Window(QMainWindow):
         menu = QMenu(self)
         menu.addAction("新規ファイル…", lambda: self.new_file(parent))
         menu.addAction("新規フォルダー…", lambda: self.new_folder(parent))
+        if index.isValid() and path.is_file() and path.suffix.lower() in REFERENCE_EXTENSIONS:
+            menu.addSeparator()
+            menu.addAction("資料ビューアーで開く", lambda: self.open_in_reference(path))
         menu.addSeparator()
         if index.isValid():
             menu.addAction("コピー\tCtrl+C", lambda: self.copy_path(path))
@@ -1164,7 +1267,7 @@ class Window(QMainWindow):
                 self.compile()
             elif not self._is_typst_file():
                 self.info.setText(f"保存しました  {self.path.name}")
-            if self.side_stack.currentIndex() == 1:
+            if self.git_dock.isVisible():
                 self.git_panel.refresh()
             return True
         except OSError as exc:
@@ -1338,13 +1441,10 @@ class Window(QMainWindow):
             cur.insertText(marker + (cur.selectedText().replace("\u2029", "\n") or "テキスト") + marker)
 
     def find(self):
-        query, ok = QInputDialog.getText(self, "文書内を検索", "検索文字列")
-        if ok and query and not self.editor.find(query):
-            saved = self.editor.textCursor()
-            self.editor.moveCursor(QTextCursor.Start)
-            if not self.editor.find(query):
-                self.editor.setTextCursor(saved)
-                self.info.setText("一致する文字列がありません")
+        self.find_bar.open_find(focus_replace=False)
+
+    def replace(self):
+        self.find_bar.open_find(focus_replace=True)
 
     def math(self, edit=False):
         if not self._is_typst_file():
@@ -1505,7 +1605,15 @@ class Window(QMainWindow):
     def apply_prefs(self):
         p = self.prefs
         theme_name = p.get("theme") if p.get("theme") in THEMES else DEFAULTS["theme"]
-        theme = apply_theme(QApplication.instance(), theme_name)
+        ui_font = make_font(
+            p.get("ui_font", DEFAULTS["ui_font"]),
+            p.get("ui_font_fallbacks", DEFAULTS["ui_font_fallbacks"]),
+            p.get("ui_size", DEFAULTS["ui_size"]),
+        )
+        app = QApplication.instance()
+        app.setFont(ui_font)
+        self.setFont(ui_font)
+        theme = apply_theme(app, theme_name)
         for name, action in self.theme_actions.items():
             action.setChecked(name == theme_name)
         shortcuts = DEFAULT_SHORTCUTS | p.get("shortcuts", {})
@@ -1517,8 +1625,15 @@ class Window(QMainWindow):
         palette.setColor(QPalette.Dark, QColor(canvas))
         self.view.setPalette(palette)
         self.image_preview.set_canvas_color(canvas)
+        self.reference_panel.set_canvas_color(canvas)
+        self.find_bar.apply_theme(theme)
         self.apply_sketch_bindings(self.sketch_preferences())
-        self.editor.setFont(QFont(p["font"], p["size"]))
+        editor_font = make_font(
+            p.get("font", DEFAULTS["font"]),
+            p.get("font_fallbacks", DEFAULTS["font_fallbacks"]),
+            p["size"],
+        )
+        self.editor.setFont(editor_font)
         self.editor.setTabStopDistance(self.editor.fontMetrics().horizontalAdvance(" ") * p["tab"])
         self.editor.numbers, self.editor.tab_spaces = p["numbers"], p["tab"]
         self.editor.auto_indent, self.editor.suggestions = p["indent"], p["completion"]
@@ -1542,5 +1657,5 @@ class Window(QMainWindow):
         for job in self.exports:
             job.stop()
         self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("splitter", self.split.saveState())
+        self.settings.setValue("dock_state", self.saveState())
         super().closeEvent(event)

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QFrame, QLabel, QScrollArea
 
 class PreviewView(QPdfView):
     sourceRequested = Signal(int)
+    zoomRequested = Signal(float)
 
     def __init__(self):
         super().__init__()
@@ -104,9 +105,20 @@ class PreviewView(QPdfView):
                     break
         super().mouseReleaseEvent(event)
 
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                self.zoomRequested.emit(1.15 if delta > 0 else 1 / 1.15)
+                event.accept()
+                return
+        super().wheelEvent(event)
+
 
 class ImagePreview(QScrollArea):
     """Scrollable image viewer for SVG, raster images, and animated GIFs."""
+
+    zoomRequested = Signal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -221,12 +233,14 @@ class ImagePreview(QScrollArea):
             self._zoom_factor = 1.0
         self._render()
 
-    def zoom(self, factor: float) -> float:
-        current = self._effective_scale()
+    def set_zoom_factor(self, factor: float) -> float:
         self._zoom_mode = "Custom"
-        self._zoom_factor = max(0.1, min(8.0, current * factor))
+        self._zoom_factor = max(0.1, min(8.0, float(factor)))
         self._render()
         return self._zoom_factor
+
+    def zoom(self, factor: float) -> float:
+        return self.set_zoom_factor(self._effective_scale() * factor)
 
     def _render(self):
         if self._natural_size.isEmpty():
@@ -260,4 +274,14 @@ class ImagePreview(QScrollArea):
         super().resizeEvent(event)
         if self._zoom_mode in ("幅に合わせる", "ページ全体"):
             self._render()
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                self.zoomRequested.emit(1.15 if delta > 0 else 1 / 1.15)
+                event.accept()
+                return
+        super().wheelEvent(event)
+
 

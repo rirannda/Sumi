@@ -588,8 +588,9 @@ class DesktopTests(unittest.TestCase):
         self.window.update_git_note_mode()
         try:
             self.window.set_side_mode("git")
-            self.assertEqual(self.window.side_stack.currentIndex(), 1)
-            self.assertTrue(self.window.git_tab_btn.isChecked())
+            self.app.processEvents()
+            self.assertFalse(self.window.git_dock.isHidden())
+            self.assertTrue(self.window._is_dock_active(self.window.git_dock))
             self.assertFalse(self.window.git_panel.note_commit_btn.isVisible())
 
             prefs.set("note_mode", True)
@@ -607,6 +608,7 @@ class DesktopTests(unittest.TestCase):
         finally:
             prefs.set("note_mode", previous)
             self.window.update_git_note_mode()
+            self.window.set_side_mode("explorer")
 
     def test_zen_mode_and_switchable_color_palettes(self):
         from PySide6.QtGui import QPalette
@@ -806,7 +808,319 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(message.called)
         self.assertEqual(self.window.path, pdf_file.resolve())
 
+    def test_ui_and_editor_font_fallbacks_and_settings_dialog(self):
+        from sumi.dialogs import SettingsDialog
+        from sumi.style import format_font_list, make_font, parse_font_families
 
+        self.assertEqual(
+            parse_font_families("JetBrains Mono", "BIZ UDGothic, JetBrains Mono, Meiryo"),
+            ["JetBrains Mono", "BIZ UDGothic", "Meiryo"],
+        )
+        self.assertEqual(format_font_list(["A", "B", "A"]), "A, B")
+        sample_font = make_font("PrimaryMono", "FallbackOne, FallbackTwo", 15)
+        self.assertEqual(sample_font.families(), ["PrimaryMono", "FallbackOne", "FallbackTwo"])
+        self.assertEqual(sample_font.pointSize(), 15)
 
+        prev_global = {**self.window.global_prefs, "shortcuts": dict(self.window.global_prefs["shortcuts"])}
+        try:
+            dialog = SettingsDialog(self.window.global_prefs, self.window)
+            dialog.editor_font_editor.primary_combo.setCurrentText("JetBrains Mono")
+            dialog.editor_font_editor.set_fallbacks(["BIZ UDGothic", "Noto Sans Mono CJK JP"])
+            dialog.editor_font_editor.add_fallback("Meiryo")
+            dialog.editor_font_editor.fallback_list.setCurrentRow(2)
+            dialog.editor_font_editor.move_selected(-1)
+            self.assertEqual(
+                dialog.editor_font_editor.fallbacks(),
+                "BIZ UDGothic, Meiryo, Noto Sans Mono CJK JP",
+            )
+            dialog.editor_font_editor.remove_selected()
+            self.assertEqual(
+                dialog.editor_font_editor.fallbacks(),
+                "BIZ UDGothic, Noto Sans Mono CJK JP",
+            )
 
+            dialog.ui_font_editor.primary_combo.setCurrentText("Inter")
+            dialog.ui_font_editor.set_fallbacks("Yu Gothic UI, Noto Sans CJK JP")
+            dialog.widgets["size"].setValue(15)
+            dialog.widgets["ui_size"].setValue(12)
 
+            vals = dialog.values()
+            self.assertEqual(vals["font"], "JetBrains Mono")
+            self.assertEqual(vals["font_fallbacks"], "BIZ UDGothic, Noto Sans Mono CJK JP")
+            self.assertEqual(vals["size"], 15)
+            self.assertEqual(vals["ui_font"], "Inter")
+            self.assertEqual(vals["ui_font_fallbacks"], "Yu Gothic UI, Noto Sans CJK JP")
+            self.assertEqual(vals["ui_size"], 12)
+            dialog.reject()
+
+            # Apply and verify both app/child UI widgets and editor/gutter receive the full fallback chain
+            self.window.global_prefs.update(vals)
+            self.window.prefs = self.window._merged_prefs()
+            self.window.apply_prefs()
+            self.app.processEvents()
+            self.assertEqual(
+                self.app.font().families(),
+                ["Inter", "Yu Gothic UI", "Noto Sans CJK JP"],
+            )
+            self.assertEqual(self.app.font().pointSize(), 12)
+            self.assertEqual(
+                self.window.tree.font().families(),
+                ["Inter", "Yu Gothic UI", "Noto Sans CJK JP"],
+            )
+            self.assertEqual(
+                self.editor.font().families(),
+                ["JetBrains Mono", "BIZ UDGothic", "Noto Sans Mono CJK JP"],
+            )
+            self.assertEqual(self.editor.font().pointSize(), 15)
+            self.assertEqual(
+                self.editor.gutter.font().families(),
+                ["JetBrains Mono", "BIZ UDGothic", "Noto Sans Mono CJK JP"],
+            )
+
+            # sumi.json supports both list and comma-separated string fallbacks
+            (self.path.parent / "sumi.json").write_text(
+                '{"font": "ProjMono", "font_fallbacks": ["ProjFallback1", "ProjFallback2"],'
+                ' "ui_font": "ProjUI", "ui_font_fallbacks": "ProjUIFb1, ProjUIFb2", "ui_size": 11}',
+                encoding="utf-8",
+            )
+            self.window.set_project(self.path.parent, self.path)
+            self.app.processEvents()
+            self.assertEqual(self.editor.font().families(), ["ProjMono", "ProjFallback1", "ProjFallback2"])
+            self.assertEqual(self.app.font().families(), ["ProjUI", "ProjUIFb1", "ProjUIFb2"])
+            self.assertEqual(self.app.font().pointSize(), 11)
+        finally:
+            self.window.global_prefs = prev_global
+            self.window.overrides = {}
+            self.window.prefs = self.window._merged_prefs()
+            self.window.apply_prefs()
+
+    def test_find_and_replace_literal_regex_and_unicode(self):
+        from PySide6.QtGui import QColor
+
+        bar = self.window.find_bar
+        self.editor.setPlainText("🌿 Foo foo\neq-12 and eq-34\nEnd foo")
+        self.editor.moveCursor(QTextCursor.Start)
+
+        # Open find bar and perform literal case-insensitive search
+        self.window.find()
+        self.assertTrue(bar.isVisible())
+        bar.find_input.setText("foo")
+        self.app.processEvents()
+        self.assertEqual(bar.count_label.text(), "1 / 3")
+        self.assertEqual(self.editor.textCursor().selectedText(), "Foo")
+
+        # Toggle case sensitivity
+        bar.case_btn.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(bar.count_label.text(), "1 / 2")
+        self.assertEqual(self.editor.textCursor().selectedText(), "foo")
+        self.assertTrue(bar.find_next())
+        self.assertEqual(bar.count_label.text(), "2 / 2")
+        self.assertTrue(bar.find_next())  # wrap around
+        self.assertEqual(bar.count_label.text(), "1 / 2")
+        self.assertTrue(bar.find_prev())  # wrap backwards
+        self.assertEqual(bar.count_label.text(), "2 / 2")
+
+        # Regex search with invalid pattern handled gracefully
+        bar.case_btn.setChecked(False)
+        bar.regex_btn.setChecked(True)
+        bar.find_input.setText("(unclosed")
+        self.app.processEvents()
+        self.assertEqual(bar.count_label.text(), "正規表現エラー")
+        self.assertEqual(len(self.editor._search_highlights), 0)
+
+        # Regex capture group single replace & replace all with single-step Undo
+        self.editor.moveCursor(QTextCursor.Start)
+        bar.find_input.setText(r"eq-(\d+)")
+        self.app.processEvents()
+        self.assertEqual(bar.count_label.text(), "1 / 2")
+        self.assertEqual(self.editor.textCursor().selectedText(), "eq-12")
+        self.window.replace()
+        bar.replace_input.setText(r"式\1")
+        self.assertTrue(bar.replace_current())
+        self.assertIn("式12 and eq-34", self.editor.toPlainText())
+        self.assertEqual(self.editor.textCursor().selectedText(), "eq-34")
+
+        # Replace all on literal & regex with single undo rollback
+        bar.find_input.setText(r"\bfoo\b")
+        bar.replace_input.setText("bar")
+        replaced = bar.replace_all()
+        self.assertEqual(replaced, 3)
+        self.assertEqual(self.editor.toPlainText(), "🌿 bar bar\n式12 and eq-34\nEnd bar")
+        self.editor.undo()
+        self.assertEqual(self.editor.toPlainText(), "🌿 Foo foo\n式12 and eq-34\nEnd foo")
+
+        # Read-only mode disables replace inputs
+        img = QImage(16, 16, QImage.Format_RGB32)
+        img.fill(QColor("#8fbc9f"))
+        png = self.path.parent / "ro_check.png"
+        self.assertTrue(img.save(str(png), "PNG"))
+        self.assertTrue(self.window.load_file(png))
+        self.assertFalse(bar.replace_btn.isEnabled())
+        self.assertFalse(bar.replace_all_btn.isEnabled())
+
+        # Esc closes bar and clears highlights
+        bar.close_bar()
+        self.assertFalse(bar.isVisible())
+        self.assertEqual(len(self.editor._search_highlights), 0)
+
+    def test_reference_viewer_toggle_pdf_image_and_zoom(self):
+        import json
+        import typst
+        from PySide6.QtGui import QColor
+
+        root = self.path.parent
+        ref = self.window.reference_panel
+        dock = self.window.reference_dock
+        try:
+            self.assertTrue(dock.isHidden())
+            self.window.toggle_reference_pane()
+            self.assertFalse(dock.isHidden())
+            self.assertEqual(ref.tab_count(), 0)
+            self.assertEqual(ref.stack.currentIndex(), 0)
+            self.assertTrue(ref.tabs.tabsClosable())
+            self.assertTrue(ref.tabs.isMovable())
+
+            # Tab 1: Multi-page textbook PDF
+            pdf_file = root / "textbook.pdf"
+            pdf_file.write_bytes(typst.compile(b"= Chapter 1\nHello\n#pagebreak()\n= Chapter 2\nWorld"))
+            self.assertTrue(ref.load_file(pdf_file))
+            self.assertEqual(ref.tab_count(), 1)
+            self.assertEqual(ref.mode, "pdf")
+            self.assertEqual(ref.stack.currentIndex(), 1)
+            self.assertEqual(ref.pdf.pageCount(), 2)
+            self.assertFalse(ref.page_nav.isHidden())
+            self.assertEqual(ref.page_spin.maximum(), 2)
+            self.assertEqual(ref.page_total_label.text(), "/ 2")
+
+            ref.go_to_page(2)
+            self.assertEqual(ref.page_spin.value(), 2)
+            ref.set_zoom("150%")
+            self.assertEqual(ref.zoom_btn.text(), "150%")
+            self.assertAlmostEqual(ref.pdf_view.zoomFactor(), 1.5, places=2)
+            ref.zoom(1.2)
+            self.assertEqual(ref.zoom_btn.text(), "180%")
+
+            # Tab 2: Reference image opened via open_in_reference stays alongside Tab 1
+            img = QImage(40, 30, QImage.Format_RGB32)
+            img.fill(QColor("#3b6956"))
+            png_file = root / "diagram.png"
+            self.assertTrue(img.save(str(png_file), "PNG"))
+            dock.hide()
+            self.window.open_in_reference(png_file)
+            self.assertFalse(dock.isHidden())
+            self.assertEqual(ref.tab_count(), 2)
+            self.assertEqual(ref.tabs.currentIndex(), 1)
+            self.assertEqual(ref.mode, "image")
+            self.assertTrue(ref.page_nav.isHidden())
+            self.assertTrue(ref.image_view.has_image())
+            ref.set_zoom("125%")
+            self.assertEqual(ref.zoom_btn.text(), "125%")
+            self.assertAlmostEqual(ref.image_view._zoom_factor, 1.25, places=2)
+            ref.zoom(1.2)
+            self.assertEqual(ref.zoom_btn.text(), "150%")
+
+            # Tab 3: Duplicate basename in subfolder disambiguates tab titles
+            sub = root / "ch2"
+            sub.mkdir()
+            pdf2 = sub / "textbook.pdf"
+            pdf2.write_bytes(typst.compile(b"= Appendix\nExtra"))
+            self.assertTrue(ref.load_file(pdf2))
+            self.assertEqual(ref.tab_count(), 3)
+            self.assertEqual(ref.tabs.tabText(0), f"{root.name}/textbook.pdf")
+            self.assertEqual(ref.tabs.tabText(2), "ch2/textbook.pdf")
+
+            # Re-opening an already-open file switches to existing tab without duplicating
+            self.assertTrue(ref.load_file(pdf_file))
+            self.assertEqual(ref.tab_count(), 3)
+            self.assertEqual(ref.tabs.currentIndex(), 0)
+            # Independent page & zoom state preserved for Tab 1!
+            self.assertEqual(ref.page_spin.value(), 2)
+            self.assertEqual(ref.zoom_btn.text(), "180%")
+            ref.step_page(-1)
+            self.assertEqual(ref.page_spin.value(), 1)
+
+            # Switching to Tab 2 preserves its independent zoom and hides PDF page nav
+            ref.tabs.setCurrentIndex(1)
+            self.assertEqual(ref.mode, "image")
+            self.assertEqual(ref.zoom_btn.text(), "150%")
+            self.assertTrue(ref.page_nav.isHidden())
+
+            # Multi-tab persistence in QSettings
+            saved_paths = json.loads(self.window.settings.value("reference/files", "[]"))
+            self.assertEqual(len(saved_paths), 3)
+            self.assertEqual(self.window.settings.value("reference/active_index", -1, type=int), 1)
+            self.assertEqual(len(self.window._load_reference_files()), 3)
+
+            # Closing one tab keeps the others; close_other_tabs keeps only chosen tab
+            ref.close_tab(2)
+            self.assertEqual(ref.tab_count(), 2)
+            self.assertEqual(ref.tabs.tabText(0), "textbook.pdf")
+            ref.close_other_tabs(0)
+            self.assertEqual(ref.tab_count(), 1)
+            self.assertEqual(ref.path, pdf_file.resolve())
+
+            # Clear closes all tabs and returns to empty state
+            ref.clear()
+            self.assertEqual(ref.tab_count(), 0)
+            self.assertIsNone(ref.mode)
+            self.assertEqual(ref.stack.currentIndex(), 0)
+            self.assertEqual(ref.file_label.text(), "未選択")
+        finally:
+            ref.clear()
+            dock.hide()
+
+    def test_draggable_splittable_docks_and_layout_persistence(self):
+        from PySide6.QtWidgets import QDockWidget, QMainWindow
+
+        w = self.window
+        # Every panel is a movable, closable, floatable dock allowed in all dock areas
+        opts = w.dockOptions()
+        self.assertTrue(opts & QMainWindow.AllowNestedDocks)
+        self.assertTrue(opts & QMainWindow.AllowTabbedDocks)
+        self.assertTrue(opts & QMainWindow.GroupedDragging)
+
+        expected_features = (
+            QDockWidget.DockWidgetMovable
+            | QDockWidget.DockWidgetClosable
+            | QDockWidget.DockWidgetFloatable
+        )
+        for dock in (w.explorer_dock, w.git_dock, w.outline_dock, w.preview_dock, w.reference_dock):
+            self.assertEqual(dock.features() & expected_features, expected_features)
+            self.assertEqual(dock.allowedAreas(), Qt.AllDockWidgetAreas)
+
+        try:
+            # Tab-aware toggle raises inactive tab instead of hiding it
+            w.reset_layout()
+            self.app.processEvents()
+            self.assertTrue(w._is_dock_active(w.explorer_dock))
+            self.assertFalse(w._is_dock_active(w.git_dock))
+            w.toggle_git_pane()
+            self.app.processEvents()
+            self.assertTrue(w._is_dock_active(w.git_dock))
+            w.toggle_side()
+            self.app.processEvents()
+            self.assertTrue(w._is_dock_active(w.explorer_dock))
+
+            # Rearrange freely: split right pane horizontally with reference dock and move outline to right
+            w.reference_dock.show()
+            w.splitDockWidget(w.preview_dock, w.reference_dock, Qt.Horizontal)
+            w.addDockWidget(Qt.RightDockWidgetArea, w.outline_dock)
+            self.app.processEvents()
+            self.assertEqual(w.dockWidgetArea(w.outline_dock), Qt.RightDockWidgetArea)
+            self.assertEqual(w.dockWidgetArea(w.reference_dock), Qt.RightDockWidgetArea)
+
+            # Save and restore dock layout state round-trip
+            saved = w.saveState()
+            w.reset_layout()
+            self.app.processEvents()
+            self.assertEqual(w.dockWidgetArea(w.outline_dock), Qt.LeftDockWidgetArea)
+            self.assertTrue(w.reference_dock.isHidden())
+
+            self.assertTrue(w.restoreState(saved))
+            self.app.processEvents()
+            self.assertEqual(w.dockWidgetArea(w.outline_dock), Qt.RightDockWidgetArea)
+            self.assertFalse(w.reference_dock.isHidden())
+        finally:
+            w.reset_layout()
+            self.app.processEvents()
